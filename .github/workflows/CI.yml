@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 45
     env:
       NDK_VERSION: "21.0.6113669"
+      HAS_RELEASE_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
 
     steps:
       - name: Checkout code and submodules
@@ -61,7 +62,7 @@ jobs:
           ls -lh dist/debug/
 
       - name: Build Signed Release APKs (when signing secrets are configured)
-        if: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+        if: ${{ env.HAS_RELEASE_KEYSTORE == 'true' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
@@ -123,7 +124,7 @@ jobs:
           retention-days: 30
 
       - name: Upload Release APKs
-        if: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+        if: ${{ env.HAS_RELEASE_KEYSTORE == 'true' }}
         uses: actions/upload-artifact@v4
         with:
           name: NewTube-Release-APKs
