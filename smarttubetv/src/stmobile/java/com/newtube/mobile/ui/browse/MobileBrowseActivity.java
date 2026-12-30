@@ -119,6 +119,10 @@ public class MobileBrowseActivity extends MobileActivity
      * {@link #ITEM_ID_OFFSET} + any real section id, so it can never collide with one.
      */
     private static final int YOU_ITEM_ID = 2_000_000;
+    private static final int SHORTS_ITEM_ID = 2_000_001;
+    private static final int HISTORY_FILTER_ALL = 0;
+    private static final int HISTORY_FILTER_VIDEOS = 1;
+    private static final int HISTORY_FILTER_SHORTS = 2;
     private static final int REQUEST_POST_NOTIFICATIONS = 1;
     /** Intent action (download notifications) that lands on the Downloads tab. */
     public static final String ACTION_OPEN_DOWNLOADS = "com.newtube.mobile.OPEN_DOWNLOADS";
@@ -143,6 +147,29 @@ public class MobileBrowseActivity extends MobileActivity
     };
 
     private BrowsePresenter mPresenter;
+    private com.newtube.mobile.ui.shorts.ShortsPrefs mShortsPrefs;
+
+    // Dedicated Shorts tab panel & controller (Flow / YouTube style full-bleed vertical tab).
+    private View mShortsPanel;
+    @androidx.annotation.Nullable
+    private com.newtube.mobile.ui.shorts.ShortsFeedController mShortsTabController;
+    private boolean mShortsShowing;
+
+    // History filter chips (All / Videos / Shorts).
+    private View mHistoryFilterBar;
+    private TextView mHistoryChipAll;
+    private TextView mHistoryChipVideos;
+    private TextView mHistoryChipShorts;
+    private int mHistoryFilter = HISTORY_FILTER_ALL;
+
+    // Shorts pools for Home interspersed shelves, History Shorts row/grid, and Subscriptions shelf.
+    private final List<Video> mHomeShorts = new ArrayList<>();
+    private final List<Video> mHistoryShorts = new ArrayList<>();
+    private final List<Video> mSubscriptionsShorts = new ArrayList<>();
+    @androidx.annotation.Nullable
+    private io.reactivex.rxjava3.disposables.Disposable mHomeShortsDisposable;
+    private boolean mHomeShortsFetched;
+    private final com.newtube.mobile.ui.shorts.ShortsPrefs.Listener mShortsPrefsListener = this::onShortsPrefsChanged;
 
     private RecyclerView mContentGrid;
     private SwipeRefreshLayout mContentSwipe;
@@ -256,12 +283,17 @@ public class MobileBrowseActivity extends MobileActivity
 
         setContentView(R.layout.activity_mobile_browse);
 
+        mShortsPrefs = com.newtube.mobile.ui.shorts.ShortsPrefs.instance(this);
+        com.newtube.mobile.ui.shorts.ShortsPrefs.syncMediaServiceData(this);
+        mShortsPrefs.addListener(mShortsPrefsListener);
+
         registerBackHandler(this::handleBack);
 
         bindViews();
         setupContentGrid();
         setupBottomNav();
         setupYouPanel();
+        setupHistoryFilterChips();
         setupErrorAction();
         setupSearchButton();
         setupCastButton();
@@ -305,6 +337,11 @@ public class MobileBrowseActivity extends MobileActivity
         mYouAccountText = findViewById(R.id.mobile_you_account_text);
         mYouAccountSub = findViewById(R.id.mobile_you_account_sub);
         mYouAvatar = findViewById(R.id.mobile_you_avatar);
+        mShortsPanel = findViewById(R.id.mobile_shorts_panel);
+        mHistoryFilterBar = findViewById(R.id.mobile_history_filter_bar);
+        mHistoryChipAll = findViewById(R.id.mobile_history_chip_all);
+        mHistoryChipVideos = findViewById(R.id.mobile_history_chip_videos);
+        mHistoryChipShorts = findViewById(R.id.mobile_history_chip_shorts);
 
         mErrorContainer = findViewById(R.id.mobile_error_container);
         mErrorIcon = findViewById(R.id.mobile_error_icon);
@@ -328,6 +365,9 @@ public class MobileBrowseActivity extends MobileActivity
         mContentSwipe.setColorSchemeColors(getColorInt(R.color.mobile_color_on_surface));
         mContentSwipe.setProgressBackgroundColorSchemeColor(com.newtube.mobile.ui.common.ThemeMode.color(this, R.attr.newtubeColorSurface));
         mContentSwipe.setOnRefreshListener(() -> {
+            if (mCurrentSectionId == MediaGroup.TYPE_HOME) {
+                loadHomeShortsIfNeeded(true);
+            }
             if (mPresenter != null) {
                 mPresenter.refresh(false);
             } else {
@@ -796,6 +836,31 @@ public class MobileBrowseActivity extends MobileActivity
     private void setupContentGrid() {
         mLayoutManager = new GridLayoutManager(this, computeSpanCount());
         mAdapter = new VideoCardAdapter(this::onVideoClicked, this::onVideoLongClicked);
+        mAdapter.setShortsListener(new VideoCardAdapter.OnShortsListener() {
+            @Override
+            public void onShortClicked(@NonNull List<Video> shelf, @NonNull Video video) {
+                String label = mCurrentSectionId == MediaGroup.TYPE_HISTORY
+                        ? getString(R.string.header_history)
+                        : getString(R.string.mobile_shorts_title);
+                com.newtube.mobile.ui.shorts.MobileShortsActivity.open(
+                        MobileBrowseActivity.this, shelf, video, label,
+                        mShortsPrefs.effectiveContinueIntoFeedEnabled());
+            }
+
+            @Override
+            public boolean onShortLongClicked(@NonNull Video video, boolean useRemoveAction) {
+                if (useRemoveAction && mCurrentSectionId == MediaGroup.TYPE_HISTORY) {
+                    removeShortFromHistory(video);
+                    return true;
+                }
+                return onVideoLongClicked(video);
+            }
+
+            @Override
+            public void onSeeAllShortsClicked() {
+                openShortsTabOrPlayer();
+            }
+        });
 
         // Channel rows (rare on Home, possible in some sections) span the whole grid width
         // when landscape/tablet layouts use 2+ columns.
@@ -950,6 +1015,12 @@ public class MobileBrowseActivity extends MobileActivity
             if (mSuppressNavCallback) {
                 return;
             }
+            if (item.getItemId() == SHORTS_ITEM_ID) {
+                if (mShortsTabController != null) {
+                    mShortsTabController.refresh();
+                }
+                return;
+            }
             if (item.getItemId() != YOU_ITEM_ID && mContentGrid != null
                     && mContentGrid.getVisibility() == View.VISIBLE && mContentGrid.canScrollVertically(-1)) {
                 smoothScrollGridToTop();
@@ -960,10 +1031,16 @@ public class MobileBrowseActivity extends MobileActivity
     }
 
     private void onNavItemChosen(int itemId) {
-        if (itemId == YOU_ITEM_ID) {
+        if (itemId == SHORTS_ITEM_ID) {
+            mSectionFromYou = false;
+            hideYouPanel();
+            showShortsPanel();
+        } else if (itemId == YOU_ITEM_ID) {
+            hideShortsPanel();
             showYouPanel();
         } else {
             mSectionFromYou = false;
+            hideShortsPanel();
             hideYouPanel();
             onSectionChosen(itemId - ITEM_ID_OFFSET);
         }
@@ -1042,6 +1119,7 @@ public class MobileBrowseActivity extends MobileActivity
      */
     private static boolean isPersonalSection(int sectionId) {
         switch (sectionId) {
+            case VideoDownloads.SECTION_ID:
             case MediaGroup.TYPE_USER_PLAYLISTS:
             case MediaGroup.TYPE_MY_VIDEOS:
             case MediaGroup.TYPE_CHANNEL_UPLOADS:
@@ -1318,11 +1396,19 @@ public class MobileBrowseActivity extends MobileActivity
             mCurrentVideos.addAll(visibleFeedItems(cached));
         }
 
+        if (sectionId == MediaGroup.TYPE_HOME) {
+            loadHomeShortsIfNeeded(false);
+        } else if (sectionId == MediaGroup.TYPE_HISTORY) {
+            refreshLocalHistoryShorts();
+        }
+        syncSectionShortsUi();
+
         mLastPaginationTriggerCount = -1;
         mLastNearEndTriggerCount = -1;
         mContentGrid.animate().cancel();
         mContentGrid.setAlpha(1f);
         setSkeletonAvatars(showsChannelAvatars(sectionId));
+        List<Video> displayList = buildDisplayList();
         if (switched) {
             // NEWTUBE(motion): another section is a new page, not an edit of the old one. Through
             // the item animator it played as a shuffle (Pixel 9, History -> Home: the old cards
@@ -1331,18 +1417,18 @@ public class MobileBrowseActivity extends MobileActivity
             // one frame with the animator parked, pinned to the top, and fades in.
             parkItemAnimator();
             mSectionSwapPending = true;
-            mAdapter.submitList(new ArrayList<>(mCurrentVideos), this::onSectionSwapCommitted);
+            mAdapter.submitList(displayList, this::onSectionSwapCommitted);
         } else if (mSectionSwapPending) {
             // A re-paint landing before the switch's own commit supersedes it: it finishes the switch.
-            mAdapter.submitList(new ArrayList<>(mCurrentVideos), this::onSectionSwapCommitted);
+            mAdapter.submitList(displayList, this::onSectionSwapCommitted);
         } else {
             syncChannelAvatars();
-            mAdapter.submitList(new ArrayList<>(mCurrentVideos));
+            mAdapter.submitList(displayList);
         }
-        if (!mCurrentVideos.isEmpty()) {
+        if (!displayList.isEmpty()) {
             setSkeletonVisible(false);
             mContentGrid.scrollToPosition(0);
-            com.newtube.mobile.LaunchMilestones.onFeedSnapshotPainted(sectionId, mCurrentVideos.size());
+            com.newtube.mobile.LaunchMilestones.onFeedSnapshotPainted(sectionId, displayList.size());
         } else if (mLastSessionFallback != null) {
             setSkeletonVisible(true);
         }
@@ -1380,6 +1466,9 @@ public class MobileBrowseActivity extends MobileActivity
         if (mPresenter == null) {
             return;
         }
+        if (video instanceof com.newtube.mobile.ui.shorts.ShortsShelfVideo) {
+            return;
+        }
 
         // NEWTUBE(downloads): a card that is still downloading (or failed) has no file to play
         // yet - its tap opens the download's own menu (cancel / retry / delete). A finished one
@@ -1387,6 +1476,14 @@ public class MobileBrowseActivity extends MobileActivity
         DownloadItem download = DownloadsBridge.instance(this).itemFor(video);
         if (download != null && !download.isDone()) {
             DownloadMenu.show(this, download);
+            return;
+        }
+
+        if (video != null && video.isShorts && video.videoId != null) {
+            com.newtube.mobile.ui.shorts.MobileShortsActivity.open(
+                    this, java.util.Collections.singletonList(video), video,
+                    getString(R.string.mobile_shorts_title),
+                    mShortsPrefs.effectiveContinueIntoFeedEnabled());
             return;
         }
 
@@ -1692,9 +1789,11 @@ public class MobileBrowseActivity extends MobileActivity
 
     private void rebuildBottomNav() {
         Menu menu = mBottomNav.getMenu();
+        boolean showShortsTab = mShortsPrefs != null && mShortsPrefs.effectiveShortsTabEnabled();
         List<BrowseSection> navSections = selectNavSections();
 
         StringBuilder signature = new StringBuilder();
+        signature.append("shorts=").append(showShortsTab).append('\u0002');
         for (BrowseSection section : navSections) {
             signature.append(toMenuItemId(section.getId())).append('\u0001')
                     .append(section.getTitle()).append('\u0001')
@@ -1702,7 +1801,8 @@ public class MobileBrowseActivity extends MobileActivity
         }
         String newSignature = signature.toString();
 
-        if (newSignature.equals(mNavSignature) && menu.size() == navSections.size() + 1) {
+        int expectedSize = navSections.size() + 1 + (showShortsTab ? 1 : 0);
+        if (newSignature.equals(mNavSignature) && menu.size() == expectedSize) {
             // Same tabs as on screen: only re-assert the highlight (the section may have moved).
             mSuppressNavCallback = true;
             reassertNavHighlight(menu, false);
@@ -1715,19 +1815,32 @@ public class MobileBrowseActivity extends MobileActivity
 
         menu.clear();
 
+        int order = 0;
+        boolean insertedShorts = false;
         for (int i = 0; i < navSections.size(); i++) {
             BrowseSection section = navSections.get(i);
 
-            android.view.MenuItem item = menu.add(Menu.NONE, toMenuItemId(section.getId()), i, section.getTitle());
+            android.view.MenuItem item = menu.add(Menu.NONE, toMenuItemId(section.getId()), order++, section.getTitle());
 
             int icon = navIconOrResFor(section);
             if (icon > 0) {
                 item.setIcon(icon);
             }
+
+            // Place the dedicated Shorts tab right after Home (YouTube / Flow layout).
+            if (showShortsTab && !insertedShorts && section.getId() == MediaGroup.TYPE_HOME) {
+                menu.add(Menu.NONE, SHORTS_ITEM_ID, order++, R.string.mobile_shorts_title)
+                        .setIcon(R.drawable.ic_nav_shorts);
+                insertedShorts = true;
+            }
+        }
+        if (showShortsTab && !insertedShorts) {
+            menu.add(Menu.NONE, SHORTS_ITEM_ID, order++, R.string.mobile_shorts_title)
+                    .setIcon(R.drawable.ic_nav_shorts);
         }
 
         // The synthetic You tab always sits last (account + extra sections + settings).
-        menu.add(Menu.NONE, YOU_ITEM_ID, navSections.size(), R.string.mobile_nav_you)
+        menu.add(Menu.NONE, YOU_ITEM_ID, order, R.string.mobile_nav_you)
                 .setIcon(R.drawable.ic_nav_you);
 
         // Re-assert the highlight after clear()/add() wiped it, so the current tab stays lit.
@@ -1760,7 +1873,9 @@ public class MobileBrowseActivity extends MobileActivity
     /** Callers hold {@link #mSuppressNavCallback}. {@code force}: the menu was just rebuilt. */
     private void reassertNavHighlight(Menu menu, boolean force) {
         int itemId;
-        if (mYouShowing) {
+        if (mShortsShowing && menu.findItem(SHORTS_ITEM_ID) != null) {
+            itemId = SHORTS_ITEM_ID;
+        } else if (mYouShowing) {
             itemId = YOU_ITEM_ID;
         } else if (mCurrentSectionId >= 0 && menu.findItem(toMenuItemId(mCurrentSectionId)) != null) {
             itemId = toMenuItemId(mCurrentSectionId);
@@ -1788,6 +1903,8 @@ public class MobileBrowseActivity extends MobileActivity
         switch (sectionId) {
             case MediaGroup.TYPE_HOME:
                 return R.drawable.ic_nav_home;
+            case MediaGroup.TYPE_SHORTS:
+                return R.drawable.ic_nav_shorts;
             case MediaGroup.TYPE_SUBSCRIPTIONS:
                 return R.drawable.ic_nav_subscriptions;
             case MediaGroup.TYPE_HISTORY:
@@ -1804,7 +1921,8 @@ public class MobileBrowseActivity extends MobileActivity
      * order, when present and enabled) — no backfill from the other delivered
      * sections; everything else lives in the You panel. BrowsePresenter can deliver
      * many more sections, and the {@link BottomNavigationView} itself hard-caps at
-     * {@link #MAX_NAV_ITEMS}.
+     * {@link #MAX_NAV_ITEMS} (reduced by 1 when the dedicated Shorts tab occupies a slot,
+     * moving Downloads into You's personal section).
      */
     private List<BrowseSection> selectNavSections() {
         List<BrowseSection> enabledSections = new ArrayList<>();
@@ -1815,9 +1933,11 @@ public class MobileBrowseActivity extends MobileActivity
             }
         }
 
+        int maxSections = (mShortsPrefs != null && mShortsPrefs.effectiveShortsTabEnabled())
+                ? Math.max(1, MAX_NAV_ITEMS - 1) : MAX_NAV_ITEMS;
         List<BrowseSection> chosen = new ArrayList<>();
 
-        for (int i = 0; i < PREFERRED_SECTION_IDS.length && chosen.size() < MAX_NAV_ITEMS; i++) {
+        for (int i = 0; i < PREFERRED_SECTION_IDS.length && chosen.size() < maxSections; i++) {
             BrowseSection match = findPreferredSection(
                     enabledSections, chosen, PREFERRED_SECTION_IDS[i], PREFERRED_SECTION_TITLE_RES[i]);
 
@@ -1879,7 +1999,14 @@ public class MobileBrowseActivity extends MobileActivity
         // Home may have been paused while the player crossed landscape/PiP configurations. Those
         // callbacks can arrive while DisplayMetrics still describe the player window, so always
         // reconcile the retained GridLayoutManager against Home's current configuration on resume.
-        updateGridSpanCount(computeSpanCount());
+        updateGridSpanCount(effectiveSpanCount());
+
+        if (mShortsShowing && mShortsTabController != null) {
+            mShortsTabController.onShow();
+        } else if (mCurrentSectionId == MediaGroup.TYPE_HISTORY) {
+            refreshLocalHistoryShorts();
+            submitGrid();
+        }
     }
 
     /**
@@ -1941,6 +2068,10 @@ public class MobileBrowseActivity extends MobileActivity
     protected void onPause() {
         super.onPause();
 
+        if (mShortsShowing && mShortsTabController != null) {
+            mShortsTabController.onHide(!isFinishing());
+        }
+
         if (mPresenter != null) {
             mPresenter.onViewPaused();
         }
@@ -1987,6 +2118,15 @@ public class MobileBrowseActivity extends MobileActivity
 
     @Override
     protected void onDestroy() {
+        if (mShortsPrefs != null) {
+            mShortsPrefs.removeListener(mShortsPrefsListener);
+        }
+        com.liskovsoft.sharedutils.rx.RxHelper.disposeActions(mHomeShortsDisposable);
+        mHomeShortsDisposable = null;
+        if (mShortsTabController != null) {
+            mShortsTabController.destroy();
+            mShortsTabController = null;
+        }
         unwatchMiniScreenOn(); // the shared player outlives this Activity
         mNavHandler.removeCallbacks(mNavRebuild);
         mNavHandler.removeCallbacks(mRunwayCheck);
@@ -2013,7 +2153,11 @@ public class MobileBrowseActivity extends MobileActivity
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
 
-        updateGridSpanCount(com.newtube.mobile.ui.common.MobileGrid.computeSpanCount(newConfig));
+        int baseCols = com.newtube.mobile.ui.common.MobileGrid.computeSpanCount(newConfig);
+        updateGridSpanCount(isHistoryShortsGridActive() ? Math.max(2, baseCols + 1) : baseCols);
+        if (mCurrentSectionId == MediaGroup.TYPE_HOME) {
+            submitGrid();
+        }
     }
 
     // NEWTUBE(ui-mode): a recreated Browse (any config change the manifest doesn't absorb, or
@@ -2021,6 +2165,7 @@ public class MobileBrowseActivity extends MobileActivity
     // its own "You" highlight over that feed and the You panel itself was lost. Carry the panel
     // state across; the presenter still owns which section is current.
     private static final String STATE_YOU_SHOWING = "newtube:you_showing";
+    private static final String STATE_SHORTS_SHOWING = "newtube:shorts_showing";
     private static final String STATE_SECTION_FROM_YOU = "newtube:section_from_you";
     private static final String STATE_SECTION_ID = "newtube:section_id";
 
@@ -2028,6 +2173,7 @@ public class MobileBrowseActivity extends MobileActivity
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putBoolean(STATE_YOU_SHOWING, mYouShowing);
+        outState.putBoolean(STATE_SHORTS_SHOWING, mShortsShowing);
         outState.putBoolean(STATE_SECTION_FROM_YOU, mSectionFromYou);
         outState.putInt(STATE_SECTION_ID, mCurrentSectionId);
     }
@@ -2036,7 +2182,12 @@ public class MobileBrowseActivity extends MobileActivity
     protected void onRestoreInstanceState(@NonNull Bundle savedInstanceState) {
         super.onRestoreInstanceState(savedInstanceState); // restores the nav's own highlight
 
-        if (savedInstanceState.getBoolean(STATE_YOU_SHOWING)) {
+        if (savedInstanceState.getBoolean(STATE_SHORTS_SHOWING) && mShortsPrefs.effectiveShortsTabEnabled()) {
+            showShortsPanel();
+            mSuppressNavCallback = true;
+            mBottomNav.setSelectedItemId(SHORTS_ITEM_ID);
+            mSuppressNavCallback = false;
+        } else if (savedInstanceState.getBoolean(STATE_YOU_SHOWING)) {
             showYouPanel();
             mSuppressNavCallback = true;
             mBottomNav.setSelectedItemId(YOU_ITEM_ID);
@@ -2068,16 +2219,13 @@ public class MobileBrowseActivity extends MobileActivity
     private void handleBack() {
         // A grid section opened from a You-panel row: back returns to the panel (its natural
         // parent surface), like YouTube's You-tab sub-screens.
-        if (mSectionFromYou && !mYouShowing) {
+        if (mSectionFromYou && !mYouShowing && !mShortsShowing) {
             showYouPanel();
             return;
         }
 
-        // On the You tab itself, back goes Home (YouTube behavior) instead of exiting.
-        // NEWTUBE(back-home): so does back on any other tab (Subscriptions, History, Downloads) -
-        // it used to exit the app from there, dropping the mini-player and the Home scroll. Only
-        // Home itself exits.
-        if (mYouShowing || mCurrentSectionId != MediaGroup.TYPE_HOME) {
+        // On the Shorts tab, You tab, or any non-Home tab, back goes Home instead of exiting.
+        if (mShortsShowing || mYouShowing || mCurrentSectionId != MediaGroup.TYPE_HOME) {
             int homeItemId = toMenuItemId(MediaGroup.TYPE_HOME);
             if (mBottomNav.getMenu().findItem(homeItemId) != null) {
                 mBottomNav.setSelectedItemId(homeItemId); // listener hides the panel + loads Home
@@ -2191,6 +2339,12 @@ public class MobileBrowseActivity extends MobileActivity
                 return;
             }
 
+            // Capture playable Shorts from incoming pages for Home shelves, History, and Subscriptions.
+            if (group.getAction() != VideoGroup.ACTION_REMOVE
+                    && group.getAction() != VideoGroup.ACTION_REMOVE_AUTHOR) {
+                captureIncomingShorts(group.getVideos(), group.getAction() == VideoGroup.ACTION_REPLACE);
+            }
+
             // NEWTUBE(feed-swap): this update replaces a FeedCache snapshot with fresh content.
             boolean staleSwap = false;
             switch (group.getAction()) {
@@ -2203,7 +2357,11 @@ public class MobileBrowseActivity extends MobileActivity
                         // again "a snapshot awaiting fresh content": drop the swap, keep the screen.
                         cancelFeedSwap();
                         mCurrentVideos.clear();
-                        mCurrentVideos.addAll(mAdapter.getCurrentList());
+                        for (Video item : mAdapter.getCurrentList()) {
+                            if (!(item instanceof com.newtube.mobile.ui.shorts.ShortsShelfVideo)) {
+                                mCurrentVideos.add(item);
+                            }
+                        }
                         mAwaitingFreshContent = true;
                     }
                     if (emptyReplace && FeedSwapWarmup.keepScreenOnClear(mAwaitingFreshContent, swapPending)) {
@@ -2226,6 +2384,7 @@ public class MobileBrowseActivity extends MobileActivity
                     break;
                 case VideoGroup.ACTION_REMOVE:
                     mCurrentVideos.removeAll(group.getVideos());
+                    removeShortsFromPools(group.getVideos());
                     break;
                 case VideoGroup.ACTION_REMOVE_AUTHOR:
                     removeByAuthor(group.getVideos());
@@ -2241,6 +2400,10 @@ public class MobileBrowseActivity extends MobileActivity
                     }
                     appendNew(group.getVideos());
                     break;
+            }
+
+            if (mCurrentSectionId == MediaGroup.TYPE_HISTORY) {
+                refreshLocalHistoryShorts();
             }
 
             mLastPaginationTriggerCount = -1; // allow pagination to trigger again on the new size
@@ -2271,11 +2434,13 @@ public class MobileBrowseActivity extends MobileActivity
                 return;
             }
 
-            if (!mCurrentVideos.isEmpty()) {
+            if (!mCurrentVideos.isEmpty() || (mCurrentSectionId == MediaGroup.TYPE_HISTORY && !mHistoryShorts.isEmpty())) {
                 mLastSessionFallback = null;
                 setSkeletonVisible(false);
-                com.newtube.mobile.LaunchMilestones.onFeedFreshBound(mCurrentSectionId, mCurrentVideos.size());
-                FeedCache.put(mCurrentSectionId, mCurrentVideos);
+                if (!mCurrentVideos.isEmpty()) {
+                    com.newtube.mobile.LaunchMilestones.onFeedFreshBound(mCurrentSectionId, mCurrentVideos.size());
+                    FeedCache.put(mCurrentSectionId, mCurrentVideos);
+                }
                 // First FRESH feed content is on screen -> the launch-critical /browse chain is
                 // done; now the heavy one-time session warmup can run without racing it.
                 SessionWarmup.start(this);
@@ -2411,7 +2576,8 @@ public class MobileBrowseActivity extends MobileActivity
     }
 
     private void submitGrid() {
-        List<Video> list = new ArrayList<>(mCurrentVideos);
+        syncSectionShortsUi();
+        List<Video> list = buildDisplayList();
         if (mParkedItemAnimator == null && !mSectionSwapPending) {
             mAdapter.submitList(list);
         } else {
@@ -2419,6 +2585,7 @@ public class MobileBrowseActivity extends MobileActivity
             // earlier diff (and drops its callback), and the last one must still restore.
             mAdapter.submitList(list, this::onFeedSwapCommitted);
         }
+        updateHistoryShortsEmptyState(list);
     }
 
     private void onFeedSwapCommitted() {
@@ -2782,11 +2949,397 @@ public class MobileBrowseActivity extends MobileActivity
             if (mCurrentVideos.isEmpty() && mLastSessionFallback != null) {
                 // No fetch is coming for a section held back behind the skeleton: its cards it is.
                 mCurrentVideos.addAll(visibleFeedItems(mLastSessionFallback));
-                mAdapter.submitList(new ArrayList<>(mCurrentVideos));
+                submitGrid();
             }
             mLastSessionFallback = null;
             setSkeletonVisible(false);
             mContentSwipe.setRefreshing(false);
+        });
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Shorts Tab, Home Interspersed Shorts Shelves & History Shorts (Flow-inspired)
+    // ---------------------------------------------------------------------------------
+
+    private void showShortsPanel() {
+        if (!mShortsPrefs.effectiveShortsTabEnabled()) {
+            return;
+        }
+        mShortsShowing = true;
+        mContentSwipe.setRefreshing(false);
+        hideMiniPlayer();
+        mShortsPanel.setVisibility(View.VISIBLE);
+        if (mShortsTabController == null) {
+            View feedRoot = mShortsPanel.findViewById(R.id.shorts_feed_root);
+            mShortsTabController = new com.newtube.mobile.ui.shorts.ShortsFeedController(
+                    new com.newtube.mobile.ui.shorts.ShortsFeedController.Host() {
+                        @NonNull
+                        @Override
+                        public android.app.Activity getActivity() {
+                            return MobileBrowseActivity.this;
+                        }
+
+                        @Override
+                        public boolean showBackButton() {
+                            return false;
+                        }
+
+                        @Override
+                        public void onBackRequested() {
+                            handleBack();
+                        }
+                    }, feedRoot);
+        }
+        mShortsTabController.onShow();
+        setMiniKeepScreenOn(true);
+    }
+
+    private void hideShortsPanel() {
+        if (!mShortsShowing) {
+            return;
+        }
+        mShortsShowing = false;
+        if (mShortsTabController != null) {
+            mShortsTabController.onHide(false);
+        }
+        mShortsPanel.setVisibility(View.GONE);
+        setMiniKeepScreenOn(false);
+        syncMiniPlayer();
+    }
+
+    private void openShortsTabOrPlayer() {
+        if (mShortsPrefs.effectiveShortsTabEnabled()
+                && mBottomNav.getMenu().findItem(SHORTS_ITEM_ID) != null) {
+            mBottomNav.setSelectedItemId(SHORTS_ITEM_ID);
+        } else if (!mHomeShorts.isEmpty()) {
+            com.newtube.mobile.ui.shorts.MobileShortsActivity.open(
+                    this, mHomeShorts, mHomeShorts.get(0),
+                    getString(R.string.mobile_shorts_title),
+                    mShortsPrefs.effectiveContinueIntoFeedEnabled());
+        }
+    }
+
+    private void setupHistoryFilterChips() {
+        if (mHistoryChipAll == null) {
+            return;
+        }
+        mHistoryChipAll.setOnClickListener(v -> setHistoryFilter(HISTORY_FILTER_ALL));
+        mHistoryChipVideos.setOnClickListener(v -> setHistoryFilter(HISTORY_FILTER_VIDEOS));
+        mHistoryChipShorts.setOnClickListener(v -> setHistoryFilter(HISTORY_FILTER_SHORTS));
+        updateHistoryChipSelection();
+    }
+
+    private void setHistoryFilter(int filter) {
+        if (mHistoryFilter == filter) {
+            return;
+        }
+        mHistoryFilter = filter;
+        updateHistoryChipSelection();
+        submitGrid();
+        mContentGrid.scrollToPosition(0);
+    }
+
+    private void updateHistoryChipSelection() {
+        if (mHistoryChipAll == null) {
+            return;
+        }
+        mHistoryChipAll.setSelected(mHistoryFilter == HISTORY_FILTER_ALL);
+        mHistoryChipVideos.setSelected(mHistoryFilter == HISTORY_FILTER_VIDEOS);
+        mHistoryChipShorts.setSelected(mHistoryFilter == HISTORY_FILTER_SHORTS);
+    }
+
+    private boolean isHistoryShortsGridActive() {
+        return mCurrentSectionId == MediaGroup.TYPE_HISTORY
+                && mShortsPrefs != null
+                && mShortsPrefs.effectiveHistoryShortsEnabled()
+                && mHistoryFilter == HISTORY_FILTER_SHORTS;
+    }
+
+    private int effectiveSpanCount() {
+        int base = computeSpanCount();
+        return isHistoryShortsGridActive() ? Math.max(2, base + 1) : base;
+    }
+
+    private void syncSectionShortsUi() {
+        boolean showHistoryBar = mCurrentSectionId == MediaGroup.TYPE_HISTORY
+                && mShortsPrefs != null
+                && mShortsPrefs.effectiveHistoryShortsEnabled();
+        if (!showHistoryBar) {
+            mHistoryFilter = HISTORY_FILTER_ALL;
+        }
+        if (mHistoryFilterBar != null) {
+            mHistoryFilterBar.setVisibility(showHistoryBar ? View.VISIBLE : View.GONE);
+        }
+        updateHistoryChipSelection();
+
+        boolean shortsGrid = isHistoryShortsGridActive();
+        mAdapter.setShortsGridMode(shortsGrid, shortsGrid);
+        updateGridSpanCount(effectiveSpanCount());
+    }
+
+    private void updateHistoryShortsEmptyState(@NonNull List<Video> displayList) {
+        if (!isHistoryShortsGridActive()) {
+            return;
+        }
+        if (displayList.isEmpty()) {
+            setSkeletonVisible(false);
+            mContentGrid.setVisibility(View.GONE);
+            mErrorContainer.setVisibility(View.VISIBLE);
+            mErrorIcon.setVisibility(View.VISIBLE);
+            mErrorMessage.setText(R.string.mobile_history_shorts_empty);
+            mErrorAction.setVisibility(View.GONE);
+            mErrorAction.setTag(null);
+        } else {
+            hideError();
+            mContentGrid.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void captureIncomingShorts(@Nullable List<Video> incoming, boolean replace) {
+        if (incoming == null) {
+            return;
+        }
+        List<Video> shorts = ShortsFilter.onlyShorts(incoming);
+        if (mCurrentSectionId == MediaGroup.TYPE_HOME) {
+            if (!mShortsPrefs.effectiveHomeShortsEnabled()) {
+                return;
+            }
+            if (replace && !shorts.isEmpty()) {
+                mHomeShorts.clear();
+            }
+            addUniqueShorts(mHomeShorts, shorts, true);
+        } else if (mCurrentSectionId == MediaGroup.TYPE_HISTORY) {
+            if (!mShortsPrefs.effectiveHistoryShortsEnabled()) {
+                return;
+            }
+            if (replace) {
+                mHistoryShorts.clear();
+            }
+            addUniqueShorts(mHistoryShorts, shorts, false);
+        } else if (mCurrentSectionId == MediaGroup.TYPE_SUBSCRIPTIONS) {
+            if (!mShortsPrefs.effectiveSubscriptionsShortsEnabled()) {
+                return;
+            }
+            if (replace) {
+                mSubscriptionsShorts.clear();
+            }
+            addUniqueShorts(mSubscriptionsShorts, shorts, false);
+        }
+    }
+
+    private void removeShortsFromPools(@Nullable List<Video> removed) {
+        if (removed == null || removed.isEmpty()) {
+            return;
+        }
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (Video v : removed) {
+            if (v != null && v.videoId != null) {
+                ids.add(v.videoId);
+            }
+        }
+        if (ids.isEmpty()) {
+            return;
+        }
+        Helpers.removeIf(mHomeShorts, v -> v != null && v.videoId != null && ids.contains(v.videoId));
+        Helpers.removeIf(mHistoryShorts, v -> v != null && v.videoId != null && ids.contains(v.videoId));
+        Helpers.removeIf(mSubscriptionsShorts, v -> v != null && v.videoId != null && ids.contains(v.videoId));
+    }
+
+    private void refreshLocalHistoryShorts() {
+        if (mShortsPrefs == null || !mShortsPrefs.effectiveHistoryShortsEnabled()) {
+            mHistoryShorts.clear();
+            return;
+        }
+        try {
+            com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService stateService =
+                    com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService.instance(this);
+            if (stateService == null) {
+                return;
+            }
+            List<com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService.State> states =
+                    stateService.getStates();
+            if (states == null || states.isEmpty()) {
+                return;
+            }
+            // Most recently watched local Shorts appear first, preserving any server-returned Shorts after.
+            List<Video> localShorts = new ArrayList<>();
+            for (int i = states.size() - 1; i >= 0; i--) {
+                com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService.State s = states.get(i);
+                if (s != null && s.video != null && s.video.isShorts && s.video.videoId != null) {
+                    localShorts.add(s.video);
+                }
+            }
+            if (!localShorts.isEmpty()) {
+                List<Video> merged = new ArrayList<>(localShorts.size() + mHistoryShorts.size());
+                addUniqueShorts(merged, localShorts, false);
+                addUniqueShorts(merged, mHistoryShorts, false);
+                mHistoryShorts.clear();
+                mHistoryShorts.addAll(merged);
+            }
+        } catch (Throwable ignored) {
+            // Isolated test environments without AppPrefs.
+        }
+    }
+
+    private void removeShortFromHistory(@NonNull Video video) {
+        if (video.videoId == null) {
+            return;
+        }
+        try {
+            com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService.instance(this)
+                    .removeByVideoId(video.videoId);
+        } catch (Throwable ignored) {
+        }
+        Helpers.removeIf(mHistoryShorts, item -> item != null && video.videoId.equals(item.videoId));
+        submitGrid();
+        MobileSnackbar.show(this, R.string.mobile_shorts_remove_history);
+    }
+
+    private void loadHomeShortsIfNeeded(boolean force) {
+        if (mShortsPrefs == null || !mShortsPrefs.effectiveHomeShortsEnabled()) {
+            return;
+        }
+        if (mHomeShortsFetched && !force && mHomeShorts.size() >= 12) {
+            return;
+        }
+        mHomeShortsFetched = true;
+        com.liskovsoft.sharedutils.rx.RxHelper.disposeActions(mHomeShortsDisposable);
+        com.liskovsoft.mediaserviceinterfaces.ContentService contentService =
+                com.liskovsoft.youtubeapi.service.YouTubeServiceManager.instance().getContentService();
+        mHomeShortsDisposable = com.liskovsoft.sharedutils.rx.RxHelper.execute(
+                contentService.getShortsObserve(),
+                group -> {
+                    if (isDestroyed() || group == null || group.getMediaItems() == null) {
+                        return;
+                    }
+                    List<Video> fetched = new ArrayList<>();
+                    for (com.liskovsoft.mediaserviceinterfaces.data.MediaItem item : group.getMediaItems()) {
+                        if (item != null && item.getVideoId() != null) {
+                            Video v = Video.from(item);
+                            v.isShorts = true;
+                            fetched.add(v);
+                        }
+                    }
+                    if (force) {
+                        mHomeShorts.clear();
+                    }
+                    addUniqueShorts(mHomeShorts, fetched, false);
+                    if (mCurrentSectionId == MediaGroup.TYPE_HOME && !mShortsShowing) {
+                        submitGrid();
+                    }
+                    // Top up a second batch so Home can intersperse 2-3 rich Shorts shelves.
+                    if (mHomeShorts.size() < 16 && group.getNextPageKey() != null) {
+                        mHomeShortsDisposable = com.liskovsoft.sharedutils.rx.RxHelper.execute(
+                                contentService.continueGroupObserve(group),
+                                more -> {
+                                    if (isDestroyed() || more == null || more.getMediaItems() == null) {
+                                        return;
+                                    }
+                                    List<Video> nextBatch = new ArrayList<>();
+                                    for (com.liskovsoft.mediaserviceinterfaces.data.MediaItem item : more.getMediaItems()) {
+                                        if (item != null && item.getVideoId() != null) {
+                                            Video v = Video.from(item);
+                                            v.isShorts = true;
+                                            nextBatch.add(v);
+                                        }
+                                    }
+                                    addUniqueShorts(mHomeShorts, nextBatch, false);
+                                    if (mCurrentSectionId == MediaGroup.TYPE_HOME && !mShortsShowing) {
+                                        submitGrid();
+                                    }
+                                },
+                                err -> { });
+                    }
+                },
+                error -> { });
+    }
+
+    private static void addUniqueShorts(@NonNull List<Video> target, @NonNull List<Video> incoming, boolean prepend) {
+        if (incoming.isEmpty()) {
+            return;
+        }
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Video v : target) {
+            if (v != null && v.videoId != null) {
+                seen.add(v.videoId);
+            }
+        }
+        List<Video> toAdd = new ArrayList<>();
+        for (Video v : incoming) {
+            if (v != null && v.videoId != null && seen.add(v.videoId)) {
+                toAdd.add(v);
+            }
+        }
+        if (toAdd.isEmpty()) {
+            return;
+        }
+        if (prepend) {
+            target.addAll(0, toAdd);
+        } else {
+            target.addAll(toAdd);
+        }
+    }
+
+    @NonNull
+    private List<Video> buildDisplayList() {
+        if (mCurrentSectionId == MediaGroup.TYPE_HOME
+                && mShortsPrefs != null
+                && mShortsPrefs.effectiveHomeShortsEnabled()
+                && !mHomeShorts.isEmpty()) {
+            return com.newtube.mobile.ui.shorts.ShortsShelfInterleaver.interleaveHome(
+                    this, mCurrentVideos, mHomeShorts, computeSpanCount(),
+                    getString(R.string.mobile_shorts_title),
+                    mShortsPrefs.isHideWatchedShortsEnabled());
+        }
+        if (mCurrentSectionId == MediaGroup.TYPE_HISTORY
+                && mShortsPrefs != null
+                && mShortsPrefs.effectiveHistoryShortsEnabled()) {
+            if (mHistoryFilter == HISTORY_FILTER_SHORTS) {
+                return new ArrayList<>(mHistoryShorts);
+            }
+            if (mHistoryFilter == HISTORY_FILTER_ALL && !mHistoryShorts.isEmpty()) {
+                List<Video> out = new ArrayList<>(mCurrentVideos.size() + 1);
+                out.add(new com.newtube.mobile.ui.shorts.ShortsShelfVideo(
+                        "history_0", getString(R.string.mobile_shorts_title), mHistoryShorts, false, true));
+                out.addAll(mCurrentVideos);
+                return out;
+            }
+        }
+        if (mCurrentSectionId == MediaGroup.TYPE_SUBSCRIPTIONS
+                && mShortsPrefs != null
+                && mShortsPrefs.effectiveSubscriptionsShortsEnabled()
+                && !mSubscriptionsShorts.isEmpty()) {
+            List<Video> out = new ArrayList<>(mCurrentVideos.size() + 1);
+            out.add(new com.newtube.mobile.ui.shorts.ShortsShelfVideo(
+                    "subs_0", getString(R.string.mobile_shorts_title), mSubscriptionsShorts, true, false));
+            out.addAll(mCurrentVideos);
+            return out;
+        }
+        return new ArrayList<>(mCurrentVideos);
+    }
+
+    private void onShortsPrefsChanged() {
+        runOnUiThread(() -> {
+            if (isDestroyed()) {
+                return;
+            }
+            if (mShortsShowing && !mShortsPrefs.effectiveShortsTabEnabled()) {
+                hideShortsPanel();
+                int homeId = toMenuItemId(MediaGroup.TYPE_HOME);
+                if (mBottomNav.getMenu().findItem(homeId) != null) {
+                    mBottomNav.setSelectedItemId(homeId);
+                }
+            }
+            rebuildBottomNav();
+            if (mYouShowing) {
+                rebuildYouRows();
+            }
+            if (mCurrentSectionId == MediaGroup.TYPE_HOME && mShortsPrefs.effectiveHomeShortsEnabled()) {
+                loadHomeShortsIfNeeded(false);
+            } else if (mCurrentSectionId == MediaGroup.TYPE_HISTORY) {
+                refreshLocalHistoryShorts();
+            }
+            submitGrid();
         });
     }
 }

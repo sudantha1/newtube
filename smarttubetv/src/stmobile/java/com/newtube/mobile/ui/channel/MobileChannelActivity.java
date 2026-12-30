@@ -245,6 +245,16 @@ public class MobileChannelActivity extends MobileActivity
     }
 
     private void onVideoClicked(Video video) {
+        if (video != null && video.isShorts && video.videoId != null) {
+            List<Video> queue = ShortsFilter.onlyShorts(mAdapter.getCurrentList());
+            if (queue.isEmpty()) {
+                queue = java.util.Collections.singletonList(video);
+            }
+            com.newtube.mobile.ui.shorts.MobileShortsActivity.open(
+                    this, queue, video, getString(R.string.mobile_shorts_title),
+                    com.newtube.mobile.ui.shorts.ShortsPrefs.instance(this).effectiveContinueIntoFeedEnabled());
+            return;
+        }
         if (mPresenter != null) {
             mPresenter.onVideoItemClicked(video);
         }
@@ -546,7 +556,11 @@ public class MobileChannelActivity extends MobileActivity
             int id = group.getId();
             Section section = mSections.get(id);
             boolean isNewSection = section == null;
-            List<Video> shown = ShortsFilter.withoutShorts(group.getVideos()); // NEWTUBE(shorts)
+            boolean allowChannelShorts = com.newtube.mobile.ui.shorts.ShortsPrefs.instance(this)
+                    .effectiveChannelShortsEnabled();
+            List<Video> shown = allowChannelShorts
+                    ? group.getVideos()
+                    : ShortsFilter.withoutShorts(group.getVideos()); // NEWTUBE(shorts)
             boolean content = group.getAction() != VideoGroup.ACTION_REMOVE && group.getAction() != VideoGroup.ACTION_SYNC;
             int shortsDropped = (group.getVideos() != null ? group.getVideos().size() : 0)
                     - (shown != null ? shown.size() : 0);

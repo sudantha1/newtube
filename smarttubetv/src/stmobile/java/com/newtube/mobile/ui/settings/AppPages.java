@@ -527,4 +527,162 @@ final class AppPages {
         String prefix = "/storage/emulated/0/";
         return path.startsWith(prefix) ? path.substring(prefix.length()) : path;
     }
+
+    // ---------------------------------------------------------------------------------------------
+    // Shorts
+    // ---------------------------------------------------------------------------------------------
+
+    static CharSequence shortsSummary(Context context) {
+        com.newtube.mobile.ui.shorts.ShortsPrefs prefs = com.newtube.mobile.ui.shorts.ShortsPrefs.instance(context);
+        if (!prefs.isShortsEnabled()) {
+            return context.getString(R.string.mobile_settings_shorts_summary_off);
+        }
+        int mode = prefs.getPlaybackMode();
+        int modeRes = mode == com.newtube.mobile.ui.shorts.ShortsPrefs.MODE_AUTO_NEXT
+                ? R.string.mobile_settings_shorts_mode_auto_next
+                : mode == com.newtube.mobile.ui.shorts.ShortsPrefs.MODE_AUTO_INTERVAL
+                        ? R.string.mobile_settings_shorts_mode_auto_interval
+                        : R.string.mobile_settings_shorts_mode_loop;
+        return context.getString(R.string.mobile_settings_shorts_summary_on, context.getString(modeRes));
+    }
+
+    static SettingsPages.Page shorts(Context context) {
+        List<SettingsRow> rows = new ArrayList<>();
+        com.newtube.mobile.ui.shorts.ShortsPrefs prefs = com.newtube.mobile.ui.shorts.ShortsPrefs.instance(context);
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_enable),
+                context.getString(R.string.mobile_settings_shorts_enable_summary),
+                prefs::isShortsEnabled, prefs::setShortsEnabled));
+
+        rows.add(SettingsRow.header(context.getString(R.string.mobile_settings_shorts_group_surfaces)));
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_tab),
+                context.getString(R.string.mobile_settings_shorts_tab_summary),
+                prefs::isShortsTabEnabled, prefs::setShortsTabEnabled)
+                .enabledWhen(prefs::isShortsEnabled));
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_home),
+                context.getString(R.string.mobile_settings_shorts_home_summary),
+                prefs::isHomeShortsEnabled, prefs::setHomeShortsEnabled)
+                .enabledWhen(prefs::isShortsEnabled));
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_history),
+                context.getString(R.string.mobile_settings_shorts_history_summary),
+                prefs::isHistoryShortsEnabled, prefs::setHistoryShortsEnabled)
+                .enabledWhen(prefs::isShortsEnabled));
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_search),
+                context.getString(R.string.mobile_settings_shorts_search_summary),
+                prefs::isSearchShortsEnabled, prefs::setSearchShortsEnabled)
+                .enabledWhen(prefs::isShortsEnabled));
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_search_when_hidden),
+                context.getString(R.string.mobile_settings_shorts_search_when_hidden_summary),
+                prefs::isSearchChipWhenHiddenEnabled, prefs::setSearchChipWhenHiddenEnabled)
+                .enabledWhen(() -> !prefs.isShortsEnabled()));
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_subs),
+                context.getString(R.string.mobile_settings_shorts_subs_summary),
+                prefs::isSubscriptionsShortsEnabled, prefs::setSubscriptionsShortsEnabled)
+                .enabledWhen(prefs::isShortsEnabled));
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_channels),
+                context.getString(R.string.mobile_settings_shorts_channels_summary),
+                prefs::isChannelShortsEnabled, prefs::setChannelShortsEnabled)
+                .enabledWhen(prefs::isShortsEnabled));
+
+        rows.add(SettingsRow.header(context.getString(R.string.mobile_settings_shorts_group_player)));
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_vertical_player),
+                context.getString(R.string.mobile_settings_shorts_vertical_player_summary),
+                prefs::isVerticalPlayerEnabled, prefs::setVerticalPlayerEnabled)
+                .enabledWhen(prefs::isShortsEnabled));
+
+        rows.add(SettingsRow.<Integer>choice(context.getString(R.string.mobile_settings_shorts_playback_mode))
+                .option(context.getString(R.string.mobile_settings_shorts_mode_loop),
+                        com.newtube.mobile.ui.shorts.ShortsPrefs.MODE_LOOP)
+                .option(context.getString(R.string.mobile_settings_shorts_mode_auto_next),
+                        com.newtube.mobile.ui.shorts.ShortsPrefs.MODE_AUTO_NEXT)
+                .option(context.getString(R.string.mobile_settings_shorts_mode_auto_interval),
+                        com.newtube.mobile.ui.shorts.ShortsPrefs.MODE_AUTO_INTERVAL)
+                .bind(prefs::getPlaybackMode, prefs::setPlaybackMode)
+                .enabledWhen(prefs::effectiveVerticalPlayerEnabled));
+
+        rows.add(SettingsRow.<Integer>choice(context.getString(R.string.mobile_settings_shorts_auto_interval))
+                .option(context.getString(R.string.mobile_settings_shorts_interval_seconds, 5), 5)
+                .option(context.getString(R.string.mobile_settings_shorts_interval_seconds, 10), 10)
+                .option(context.getString(R.string.mobile_settings_shorts_interval_seconds, 15), 15)
+                .option(context.getString(R.string.mobile_settings_shorts_interval_seconds, 20), 20)
+                .bind(prefs::getAutoScrollSeconds, prefs::setAutoScrollSeconds)
+                .enabledWhen(() -> prefs.effectiveVerticalPlayerEnabled()
+                        && prefs.getPlaybackMode() == com.newtube.mobile.ui.shorts.ShortsPrefs.MODE_AUTO_INTERVAL));
+
+        rows.add(SettingsRow.<Float>choice(context.getString(R.string.mobile_settings_shorts_speed))
+                .option("0.5x", 0.5f)
+                .option("0.75x", 0.75f)
+                .option(context.getString(R.string.mobile_settings_default_value, "1x"), 1.0f)
+                .option("1.25x", 1.25f)
+                .option("1.5x", 1.5f)
+                .option("1.75x", 1.75f)
+                .option("2x", 2.0f)
+                .bind(prefs::getPlaybackSpeed, prefs::setPlaybackSpeed)
+                .enabledWhen(prefs::effectiveVerticalPlayerEnabled));
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_continue_feed),
+                context.getString(R.string.mobile_settings_shorts_continue_feed_summary),
+                prefs::isContinueIntoFeedEnabled, prefs::setContinueIntoFeedEnabled)
+                .enabledWhen(prefs::effectiveVerticalPlayerEnabled));
+
+        rows.add(SettingsRow.<Integer>choice(context.getString(R.string.mobile_settings_shorts_ui_mode))
+                .option(context.getString(R.string.mobile_settings_shorts_ui_default),
+                        com.newtube.mobile.ui.shorts.ShortsPrefs.UI_DEFAULT)
+                .option(context.getString(R.string.mobile_settings_shorts_ui_minimal),
+                        com.newtube.mobile.ui.shorts.ShortsPrefs.UI_MINIMAL)
+                .option(context.getString(R.string.mobile_settings_shorts_ui_immersive),
+                        com.newtube.mobile.ui.shorts.ShortsPrefs.UI_IMMERSIVE)
+                .bind(prefs::getUiMode, prefs::setUiMode)
+                .enabledWhen(prefs::effectiveVerticalPlayerEnabled));
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_background_play),
+                context.getString(R.string.mobile_settings_shorts_background_play_summary),
+                prefs::isBackgroundPlayEnabled, prefs::setBackgroundPlayEnabled)
+                .enabledWhen(prefs::effectiveVerticalPlayerEnabled));
+
+        rows.add(SettingsRow.toggle(
+                context.getString(R.string.mobile_settings_shorts_hide_watched),
+                context.getString(R.string.mobile_settings_shorts_hide_watched_summary),
+                prefs::isHideWatchedShortsEnabled, prefs::setHideWatchedShortsEnabled)
+                .enabledWhen(prefs::isShortsEnabled));
+
+        rows.add(SettingsRow.header(context.getString(R.string.mobile_settings_shorts_group_history)));
+
+        rows.add(SettingsRow.action(
+                context.getString(R.string.mobile_settings_shorts_clear_history),
+                context.getString(R.string.mobile_settings_shorts_clear_history_summary),
+                page -> new MaterialAlertDialogBuilder(page.requireContext(), R.style.MobileAlertDialog)
+                        .setTitle(R.string.mobile_settings_shorts_clear_history)
+                        .setMessage(R.string.mobile_settings_shorts_clear_history_confirm)
+                        .setPositiveButton(R.string.mobile_settings_shorts_clear_history, (dialog, which) -> {
+                            com.liskovsoft.smartyoutubetv2.common.app.models.playback.service.VideoStateService
+                                    .instance(context).clearShorts();
+                            com.newtube.mobile.ui.shorts.ShortsWatchTracker.clearSessionWatched();
+                            MobileSnackbar.show(context, R.string.mobile_settings_shorts_history_cleared);
+                        })
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show())
+                .destructive());
+
+        return new SettingsPages.Page(context.getString(R.string.mobile_settings_shorts), rows);
+    }
 }

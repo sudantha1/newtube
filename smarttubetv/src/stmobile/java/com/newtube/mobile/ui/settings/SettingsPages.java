@@ -41,6 +41,7 @@ public final class SettingsPages {
     public static final String FEEDS_TABS = "feeds_tabs";
     public static final String FEEDS_HIDDEN = "feeds_hidden";
     public static final String FEEDS_MENU = "feeds_menu";
+    public static final String SHORTS = "shorts";
     public static final String PRIVACY = "privacy";
     public static final String PLAYBACK = "playback";
     public static final String QUALITY = "quality";
@@ -79,6 +80,8 @@ public final class SettingsPages {
                 return AppPages.hidden(context);
             case FEEDS_MENU:
                 return AppPages.videoMenu(context);
+            case SHORTS:
+                return AppPages.shorts(context);
             case PRIVACY:
                 return AppPages.privacy(context);
             case PLAYBACK:
@@ -122,6 +125,8 @@ public final class SettingsPages {
                 .summary(() -> generalSummary(context)));
         rows.add(SettingsRow.page(R.drawable.ic_settings_feeds, context.getString(R.string.mobile_settings_feeds),
                 context.getString(R.string.mobile_settings_feeds_summary), FEEDS));
+        rows.add(SettingsRow.page(R.drawable.ic_settings_shorts, context.getString(R.string.mobile_settings_shorts),
+                null, SHORTS).summary(() -> AppPages.shortsSummary(context)));
         rows.add(SettingsRow.page(R.drawable.ic_settings_privacy, context.getString(R.string.mobile_settings_privacy),
                 context.getString(R.string.mobile_settings_privacy_summary), PRIVACY));
 

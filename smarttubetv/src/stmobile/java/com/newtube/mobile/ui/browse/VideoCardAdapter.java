@@ -38,6 +38,10 @@ public class VideoCardAdapter extends ListAdapter<Video, RecyclerView.ViewHolder
     private static final int VIEW_TYPE_VIDEO = 0;
     /** Channel result row (round avatar + name + subs) — e.g. channels in search results. */
     private static final int VIEW_TYPE_CHANNEL = 1;
+    /** Inline horizontal Shorts shelf (full-span row on Home, History, Search). */
+    private static final int VIEW_TYPE_SHORTS_SHELF = 2;
+    /** Responsive 9:16 portrait Short card for dedicated Shorts grids (History / Search Shorts). */
+    private static final int VIEW_TYPE_SHORT_GRID = 3;
 
     public interface OnVideoClickListener {
         void onVideoClick(Video video);
@@ -52,10 +56,30 @@ public class VideoCardAdapter extends ListAdapter<Video, RecyclerView.ViewHolder
         boolean onVideoLongClick(Video video);
     }
 
+    /** Callbacks for Shorts shelf cards, Shorts grid cards, and shelf header "See all". */
+    public interface OnShortsListener {
+        void onShortClicked(@NonNull java.util.List<Video> shelf, @NonNull Video video);
+
+        default boolean onShortLongClicked(@NonNull Video video, boolean useRemoveAction) {
+            return false;
+        }
+
+        default void onSeeAllShortsClicked() {
+        }
+    }
+
     private final OnVideoClickListener mClickListener;
     private final OnVideoLongClickListener mLongClickListener;
     /** NEWTUBE(feed-avatars): set = cards show their channel's avatar, and tapping it calls this. */
     private OnVideoClickListener mChannelClickListener;
+    /** Optional listener for inline Shorts shelves and portrait Shorts grid cards. */
+    private OnShortsListener mShortsListener;
+    /** When true, regular list items render as 9:16 portrait Short cards instead of 16:9 cards. */
+    private boolean mShortsGridMode;
+    /** Optional remove-icon action on Shorts grid cards (used on History Shorts filter). */
+    private boolean mShortsGridUseRemoveAction;
+    /** Shared horizontal pool across all Shorts shelves for smooth fling scrolling. */
+    private final RecyclerView.RecycledViewPool mShortsShelfPool = new RecyclerView.RecycledViewPool();
     /** Held here; ChannelAvatars holds it weakly, so it goes away with this adapter. */
     private final ChannelAvatars.Listener mAvatarListener = this::onAvatarsChanged;
 
@@ -67,6 +91,23 @@ public class VideoCardAdapter extends ListAdapter<Video, RecyclerView.ViewHolder
         super(DIFF_CALLBACK);
         mClickListener = clickListener;
         mLongClickListener = longClickListener;
+    }
+
+    public void setShortsListener(OnShortsListener listener) {
+        mShortsListener = listener;
+    }
+
+    public void setShortsGridMode(boolean enabled, boolean useRemoveAction) {
+        boolean changed = mShortsGridMode != enabled || mShortsGridUseRemoveAction != useRemoveAction;
+        mShortsGridMode = enabled;
+        mShortsGridUseRemoveAction = useRemoveAction;
+        if (changed && getItemCount() > 0) {
+            notifyDataSetChanged();
+        }
+    }
+
+    public boolean isShortsGridMode() {
+        return mShortsGridMode;
     }
 
     private static final DiffUtil.ItemCallback<Video> DIFF_CALLBACK = new DiffUtil.ItemCallback<Video>() {
@@ -87,10 +128,16 @@ public class VideoCardAdapter extends ListAdapter<Video, RecyclerView.ViewHolder
 
     @Override
     public int getItemViewType(int position) {
+        Video item = getItem(position);
+        if (item instanceof com.newtube.mobile.ui.shorts.ShortsShelfVideo) {
+            return VIEW_TYPE_SHORTS_SHELF;
+        }
+        if (mShortsGridMode) {
+            return VIEW_TYPE_SHORT_GRID;
+        }
         // isChannel() alone also matches playlists delivered in the playlist-as-channel shape
         // (videoId/playlistId null + a VL... channelId — the standard shape of the user
         // Playlists section): those must stay thumbnail cards, not round-avatar channel rows.
-        Video item = getItem(position);
         return item.isChannel() && !item.isPlaylistAsChannel() ? VIEW_TYPE_CHANNEL : VIEW_TYPE_VIDEO;
     }
 
@@ -119,7 +166,8 @@ public class VideoCardAdapter extends ListAdapter<Video, RecyclerView.ViewHolder
         java.util.List<Video> current = getCurrentList();
         for (int i = 0; i < current.size(); i++) {
             Video video = current.get(i);
-            if (!VideoViewHolder.hasChannelAvatar(video)) {
+            if (video instanceof com.newtube.mobile.ui.shorts.ShortsShelfVideo
+                    || !VideoViewHolder.hasChannelAvatar(video)) {
                 continue;
             }
             String channelId = ChannelAvatars.channelIdOf(video);
@@ -129,15 +177,26 @@ public class VideoCardAdapter extends ListAdapter<Video, RecyclerView.ViewHolder
         }
     }
 
-    /** Full-span rows (channel results) for the grid's SpanSizeLookup in multi-column layouts. */
+    /** Full-span rows (channel results &amp; Shorts shelves) for the grid's SpanSizeLookup. */
     public boolean isFullSpan(int position) {
-        return position >= 0 && position < getItemCount() && getItemViewType(position) == VIEW_TYPE_CHANNEL;
+        if (position < 0 || position >= getItemCount()) {
+            return false;
+        }
+        int type = getItemViewType(position);
+        return type == VIEW_TYPE_CHANNEL || type == VIEW_TYPE_SHORTS_SHELF;
     }
 
     @NonNull
     @Override
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
         LayoutInflater inflater = LayoutInflater.from(parent.getContext());
+        if (viewType == VIEW_TYPE_SHORTS_SHELF) {
+            return new ShortsShelfViewHolder(inflater.inflate(R.layout.item_shorts_shelf, parent, false),
+                    mShortsShelfPool, mShortsListener);
+        }
+        if (viewType == VIEW_TYPE_SHORT_GRID) {
+            return new ShortGridViewHolder(inflater.inflate(R.layout.item_shorts_grid_card, parent, false));
+        }
         if (viewType == VIEW_TYPE_CHANNEL) {
             return new ChannelViewHolder(inflater.inflate(R.layout.item_mobile_channel_card, parent, false), mClickListener);
         }
@@ -146,10 +205,15 @@ public class VideoCardAdapter extends ListAdapter<Video, RecyclerView.ViewHolder
 
     @Override
     public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
-        if (holder instanceof ChannelViewHolder) {
-            ((ChannelViewHolder) holder).bind(getItem(position), mLongClickListener);
+        Video item = getItem(position);
+        if (holder instanceof ShortsShelfViewHolder) {
+            ((ShortsShelfViewHolder) holder).bind((com.newtube.mobile.ui.shorts.ShortsShelfVideo) item, mShortsListener);
+        } else if (holder instanceof ShortGridViewHolder) {
+            ((ShortGridViewHolder) holder).bind(item, getCurrentList(), mShortsGridUseRemoveAction, mShortsListener);
+        } else if (holder instanceof ChannelViewHolder) {
+            ((ChannelViewHolder) holder).bind(item, mLongClickListener);
         } else {
-            ((VideoViewHolder) holder).bind(getItem(position), mLongClickListener);
+            ((VideoViewHolder) holder).bind(item, mLongClickListener);
             ((VideoViewHolder) holder).bindChannelAvatar(mChannelClickListener);
         }
     }
@@ -161,6 +225,8 @@ public class VideoCardAdapter extends ListAdapter<Video, RecyclerView.ViewHolder
             ((VideoViewHolder) holder).unbind();
         } else if (holder instanceof ChannelViewHolder) {
             ((ChannelViewHolder) holder).unbind();
+        } else if (holder instanceof ShortGridViewHolder) {
+            ((ShortGridViewHolder) holder).unbind();
         }
     }
 
@@ -590,6 +656,178 @@ public class VideoCardAdapter extends ListAdapter<Video, RecyclerView.ViewHolder
         void unbind() {
             mVideo = null;
             Glide.with(itemView.getContext().getApplicationContext()).clear(mAvatar);
+        }
+    }
+
+    /** Full-width horizontal Shorts shelf embedded in Home, History, and Search feeds. */
+    private static final class ShortsShelfViewHolder extends RecyclerView.ViewHolder {
+        private final View mHeader;
+        private final TextView mTitle;
+        private final View mSeeAll;
+        private final View mChevron;
+        private final RecyclerView mList;
+        private com.newtube.mobile.ui.shorts.ShortsCardAdapter mCardAdapter;
+        private OnShortsListener mListener;
+        private boolean mUseRemoveAction;
+
+        ShortsShelfViewHolder(@NonNull View itemView,
+                              @NonNull RecyclerView.RecycledViewPool pool,
+                              OnShortsListener listener) {
+            super(itemView);
+            mListener = listener;
+            mHeader = itemView.findViewById(R.id.shorts_shelf_header);
+            mTitle = itemView.findViewById(R.id.shorts_shelf_title);
+            mSeeAll = itemView.findViewById(R.id.shorts_shelf_see_all);
+            mChevron = itemView.findViewById(R.id.shorts_shelf_chevron);
+            mList = itemView.findViewById(R.id.shorts_shelf_list);
+
+            mList.setLayoutManager(new androidx.recyclerview.widget.LinearLayoutManager(
+                    itemView.getContext(), RecyclerView.HORIZONTAL, false));
+            mList.setRecycledViewPool(pool);
+            mList.setHasFixedSize(true);
+
+            mCardAdapter = new com.newtube.mobile.ui.shorts.ShortsCardAdapter(false,
+                    new com.newtube.mobile.ui.shorts.ShortsCardAdapter.Listener() {
+                        @Override
+                        public void onShortClicked(@NonNull java.util.List<Video> shelf, @NonNull Video video) {
+                            if (mListener != null) {
+                                mListener.onShortClicked(shelf, video);
+                            }
+                        }
+
+                        @Override
+                        public boolean onShortLongClicked(@NonNull Video video) {
+                            return mListener != null && mListener.onShortLongClicked(video, mUseRemoveAction);
+                        }
+                    });
+            mList.setAdapter(mCardAdapter);
+        }
+
+        void bind(@NonNull com.newtube.mobile.ui.shorts.ShortsShelfVideo shelf, OnShortsListener listener) {
+            mListener = listener;
+            mUseRemoveAction = shelf.useRemoveAction;
+            mTitle.setText(shelf.shelfTitle);
+            int seeAllVis = shelf.showSeeAll ? View.VISIBLE : View.GONE;
+            mSeeAll.setVisibility(seeAllVis);
+            mChevron.setVisibility(seeAllVis);
+            mHeader.setClickable(shelf.showSeeAll);
+            mHeader.setOnClickListener(shelf.showSeeAll
+                    ? v -> {
+                        if (mListener != null) {
+                            mListener.onSeeAllShortsClicked();
+                        }
+                    }
+                    : null);
+            mCardAdapter.setUseRemoveAction(shelf.useRemoveAction);
+            mCardAdapter.submitList(shelf.shorts);
+        }
+    }
+
+    /** Responsive 9:16 portrait Short card for dedicated vertical Shorts grids. */
+    private static final class ShortGridViewHolder extends RecyclerView.ViewHolder {
+        private final View mCardRoot;
+        private final ImageView mThumb;
+        private final View mWatchedBadge;
+        private final android.widget.ImageButton mOverflow;
+        private final TextView mTitle;
+        private final TextView mMeta;
+        private final ProgressBar mProgress;
+        private Video mVideo;
+        private java.util.List<Video> mGridItems;
+        private boolean mUseRemoveAction;
+        private OnShortsListener mListener;
+
+        ShortGridViewHolder(@NonNull View itemView) {
+            super(itemView);
+            mCardRoot = itemView.findViewById(R.id.short_card_root);
+            mThumb = itemView.findViewById(R.id.short_card_thumb);
+            mWatchedBadge = itemView.findViewById(R.id.short_card_watched);
+            mOverflow = itemView.findViewById(R.id.short_card_overflow);
+            mTitle = itemView.findViewById(R.id.short_card_title);
+            mMeta = itemView.findViewById(R.id.short_card_meta);
+            mProgress = itemView.findViewById(R.id.short_card_progress);
+
+            mCardRoot.setOnClickListener(v -> {
+                if (mVideo != null && mListener != null) {
+                    mListener.onShortClicked(
+                            mGridItems != null ? mGridItems : java.util.Collections.singletonList(mVideo),
+                            mVideo);
+                }
+            });
+            mCardRoot.setOnLongClickListener(v ->
+                    mVideo != null && mListener != null && mListener.onShortLongClicked(mVideo, mUseRemoveAction));
+            mOverflow.setOnClickListener(v -> {
+                if (mVideo != null && mListener != null) {
+                    mListener.onShortLongClicked(mVideo, mUseRemoveAction);
+                }
+            });
+        }
+
+        void bind(@NonNull Video video, @NonNull java.util.List<Video> allItems,
+                  boolean useRemoveAction, OnShortsListener listener) {
+            mVideo = video;
+            mGridItems = new java.util.ArrayList<>(allItems);
+            mUseRemoveAction = useRemoveAction;
+            mListener = listener;
+            Context ctx = itemView.getContext();
+
+            String title = video.getTitle();
+            mTitle.setText(title != null ? title : "");
+
+            String meta = com.newtube.mobile.ui.shorts.ShortsThumbnails.shortMeta(video);
+            if (!android.text.TextUtils.isEmpty(meta)) {
+                mMeta.setText(meta);
+                mMeta.setVisibility(View.VISIBLE);
+            } else {
+                mMeta.setVisibility(View.GONE);
+            }
+
+            if (useRemoveAction) {
+                mOverflow.setImageResource(R.drawable.ic_sheet_close);
+                mOverflow.setContentDescription(ctx.getString(R.string.mobile_shorts_remove_history));
+            } else {
+                mOverflow.setImageResource(R.drawable.ic_mobile_more_vert);
+                mOverflow.setContentDescription(ctx.getString(R.string.mobile_player_more));
+            }
+
+            float watchedPct = com.newtube.mobile.ui.shorts.ShortsWatchTracker.getPercentWatched(ctx, video);
+            boolean watched = watchedPct >= com.newtube.mobile.ui.shorts.ShortsWatchTracker.COMPLETE_FRACTION * 100f;
+            mWatchedBadge.setVisibility(watched ? View.VISIBLE : View.GONE);
+            if (watchedPct > 1f) {
+                mProgress.setProgress(Math.min(100, Math.round(watchedPct)));
+                mProgress.setVisibility(View.VISIBLE);
+            } else {
+                mProgress.setVisibility(View.GONE);
+            }
+
+            String primary = com.newtube.mobile.ui.shorts.ShortsThumbnails.posterUrl(video);
+            String fallback = com.newtube.mobile.ui.shorts.ShortsThumbnails.fallbackUrl(video);
+            if (!android.text.TextUtils.isEmpty(primary)) {
+                Glide.with(mThumb)
+                        .load(primary)
+                        .error(!android.text.TextUtils.isEmpty(fallback)
+                                ? Glide.with(mThumb).load(fallback).format(DecodeFormat.PREFER_RGB_565)
+                                : null)
+                        .format(DecodeFormat.PREFER_RGB_565)
+                        .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                        .centerCrop()
+                        .into(mThumb);
+            } else if (!android.text.TextUtils.isEmpty(fallback)) {
+                Glide.with(mThumb)
+                        .load(fallback)
+                        .format(DecodeFormat.PREFER_RGB_565)
+                        .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                        .centerCrop()
+                        .into(mThumb);
+            } else {
+                mThumb.setImageDrawable(null);
+            }
+        }
+
+        void unbind() {
+            mVideo = null;
+            mGridItems = null;
+            Glide.with(mThumb).clear(mThumb);
         }
     }
 }

@@ -83,8 +83,24 @@ public class MobileSearchActivity extends MobileActivity
     private static final int REQUEST_VOICE = 5001;
     /** Pause after the last keystroke before hitting the suggest endpoint. */
     private static final long SUGGEST_DEBOUNCE_MS = 200;
+    private static final String EXTRA_INITIAL_FILTER = "search_initial_filter";
+
+    private static final int FILTER_ALL = 0;
+    private static final int FILTER_SHORTS = 1;
+    private static final int FILTER_VIDEOS = 2;
+    private static final int FILTER_CHANNELS = 3;
+    private static final int FILTER_PLAYLISTS = 4;
+    private static final int FILTER_LIVE = 5;
+
+    /** Launches Search pre-filtered to Shorts (used by the Shorts tab search button). */
+    public static Intent intentForShorts(@NonNull android.content.Context context) {
+        Intent intent = new Intent(context, MobileSearchActivity.class);
+        intent.putExtra(EXTRA_INITIAL_FILTER, FILTER_SHORTS);
+        return intent;
+    }
 
     private SearchPresenter mPresenter;
+    private com.newtube.mobile.ui.shorts.ShortsPrefs mShortsPrefs;
 
     /** Docks the live player card when a video opened from these results is minimized. */
     private MobileMiniPlayerController mMiniPlayer;
@@ -93,6 +109,13 @@ public class MobileSearchActivity extends MobileActivity
     private ImageButton mBackButton;
     private ImageButton mClearButton;
     private ImageButton mMicButton;
+    private TextView mChipAll;
+    private TextView mChipShorts;
+    private TextView mChipVideos;
+    private TextView mChipChannels;
+    private TextView mChipPlaylists;
+    private TextView mChipLive;
+    private int mActiveFilter = FILTER_ALL;
     private RecyclerView mSuggestions;
     private SearchTagAdapter mTagAdapter;
     private RecyclerView mGrid;
@@ -109,6 +132,7 @@ public class MobileSearchActivity extends MobileActivity
     private MediaServiceSearchTagProvider mTagsProvider;
 
     private final List<Video> mVideos = new ArrayList<>();
+    private final List<Video> mSearchShorts = new ArrayList<>();
     private int mLastPaginationTriggerCount = -1;
     /**
      * NEWTUBE(shorts): this search's result groups in arrival order (the first is the main list),
@@ -142,9 +166,12 @@ public class MobileSearchActivity extends MobileActivity
 
         setContentView(R.layout.activity_mobile_search);
 
+        mShortsPrefs = com.newtube.mobile.ui.shorts.ShortsPrefs.instance(this);
         registerBackHandler(this::handleBack);
 
         bindViews();
+        applyInitialFilter(getIntent());
+        setupFilterChips();
         mMiniPlayer = new MobileMiniPlayerController(this);
         setupSuggestions();
         setupGrid();
@@ -164,11 +191,32 @@ public class MobileSearchActivity extends MobileActivity
         mPresenter.onViewInitialized();
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        applyInitialFilter(intent);
+        syncFilterChipUi();
+    }
+
+    private void applyInitialFilter(@Nullable Intent intent) {
+        int requested = intent != null ? intent.getIntExtra(EXTRA_INITIAL_FILTER, FILTER_ALL) : FILTER_ALL;
+        if (requested == FILTER_SHORTS && mShortsPrefs.effectiveSearchShortsChipEnabled()) {
+            mActiveFilter = FILTER_SHORTS;
+        }
+    }
+
     private void bindViews() {
         mSearchInput = findViewById(R.id.mobile_search_input);
         mBackButton = findViewById(R.id.mobile_search_back);
         mClearButton = findViewById(R.id.mobile_search_clear);
         mMicButton = findViewById(R.id.mobile_search_mic);
+        mChipAll = findViewById(R.id.mobile_search_chip_all);
+        mChipShorts = findViewById(R.id.mobile_search_chip_shorts);
+        mChipVideos = findViewById(R.id.mobile_search_chip_videos);
+        mChipChannels = findViewById(R.id.mobile_search_chip_channels);
+        mChipPlaylists = findViewById(R.id.mobile_search_chip_playlists);
+        mChipLive = findViewById(R.id.mobile_search_chip_live);
         mSuggestions = findViewById(R.id.mobile_search_suggestions);
         mGrid = findViewById(R.id.mobile_search_grid);
         // NEWTUBE(mini-inset): the last row can scroll clear of the docked mini-player card.
@@ -244,10 +292,25 @@ public class MobileSearchActivity extends MobileActivity
     }
 
     private void setupGrid() {
-        mLayoutManager = new GridLayoutManager(this, computeSpanCount());
+        mLayoutManager = new GridLayoutManager(this, effectiveSpanCount());
         mAdapter = new VideoCardAdapter(this::onVideoClicked, this::onVideoLongClicked);
+        mAdapter.setShortsListener(new VideoCardAdapter.OnShortsListener() {
+            @Override
+            public void onShortClicked(@NonNull List<Video> shelf, @NonNull Video video) {
+                String label = !TextUtils.isEmpty(mSubmittedQuery)
+                        ? mSubmittedQuery : getString(R.string.mobile_shorts_title);
+                com.newtube.mobile.ui.shorts.MobileShortsActivity.open(
+                        MobileSearchActivity.this, shelf, video, label,
+                        mShortsPrefs.effectiveContinueIntoFeedEnabled());
+            }
 
-        // Channel results render as full-width rows even when landscape/tablet uses 2+ columns.
+            @Override
+            public boolean onShortLongClicked(@NonNull Video video, boolean useRemoveAction) {
+                return onVideoLongClicked(video);
+            }
+        });
+
+        // Channel results & Shorts shelves render as full-width rows in multi-column layouts.
         mLayoutManager.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
             @Override
             public int getSpanSize(int position) {
@@ -435,7 +498,16 @@ public class MobileSearchActivity extends MobileActivity
         mSearchMessage.setVisibility(View.GONE);
         dismissSuggestions();
         mTagAdapter.clearTags();
-        mPresenter.onSearch(normalized);
+        String effectiveQuery = buildQueryForActiveFilter(normalized);
+        mPresenter.onSearch(effectiveQuery);
+    }
+
+    private String buildQueryForActiveFilter(@NonNull String normalized) {
+        if (mActiveFilter == FILTER_SHORTS
+                && !normalized.toLowerCase(java.util.Locale.US).contains("shorts")) {
+            return normalized + " #shorts";
+        }
+        return normalized;
     }
 
     /** Pure submission predicate kept package-visible for the hardware/IME regression test. */
@@ -454,7 +526,16 @@ public class MobileSearchActivity extends MobileActivity
     // ---------------------------------------------------------------------------------
 
     private void onVideoClicked(Video video) {
-        if (mPresenter == null) {
+        if (mPresenter == null || video instanceof com.newtube.mobile.ui.shorts.ShortsShelfVideo) {
+            return;
+        }
+        if (video != null && video.isShorts && video.videoId != null) {
+            List<Video> queue = !mSearchShorts.isEmpty()
+                    ? mSearchShorts : java.util.Collections.singletonList(video);
+            String label = !TextUtils.isEmpty(mSubmittedQuery)
+                    ? mSubmittedQuery : getString(R.string.mobile_shorts_title);
+            com.newtube.mobile.ui.shorts.MobileShortsActivity.open(
+                    this, queue, video, label, mShortsPrefs.effectiveContinueIntoFeedEnabled());
             return;
         }
         mPresenter.onVideoItemSelected(video);
@@ -470,7 +551,7 @@ public class MobileSearchActivity extends MobileActivity
     }
 
     private void maybeTriggerPagination(boolean userScroll) {
-        if (mVideos.isEmpty() || mPresenter == null) {
+        if ((mVideos.isEmpty() && mSearchShorts.isEmpty()) || mPresenter == null) {
             return;
         }
 
@@ -516,10 +597,8 @@ public class MobileSearchActivity extends MobileActivity
 
     /**
      * NEWTUBE(shorts): called when loading stops (the spinner goes off). With its Shorts dropped
-     * the list may be too short to scroll, and then nothing would ever ask for the next page
-     * ("shorts funny" kept 1 video of 135): fetch it now - only right after a page of this query
-     * landed (not after a cancel or a failure) and within {@link FilteredPageTopUp}'s budget.
-     * Returns whether a page was asked for.
+     * (or filtered to Shorts only) the list may be too short to scroll: fetch the next page within
+     * {@link FilteredPageTopUp}'s budget. Returns whether a page was asked for.
      */
     private boolean topUpIfShort() {
         if (mPresenter == null || mTornDown || isFinishing() || isDestroyed()) {
@@ -527,12 +606,13 @@ public class MobileSearchActivity extends MobileActivity
         }
 
         VideoGroup next = firstGroupWithMore();
-        if (!mTopUp.take(mVideos.size(), next != null)) {
+        int visibleCount = mActiveFilter == FILTER_SHORTS ? mSearchShorts.size() : mVideos.size();
+        if (!mTopUp.take(visibleCount, next != null)) {
             return false;
         }
 
         NetPath.log("search-topup sid=" + mSubmitSequence + " page=" + mTopUp.pages()
-                + " results=" + mVideos.size() + " group=" + mResultGroups.indexOf(next));
+                + " results=" + visibleCount + " group=" + mResultGroups.indexOf(next));
         mPresenter.onScrollEnd(lastOf(next));
         return true;
     }
@@ -664,7 +744,7 @@ public class MobileSearchActivity extends MobileActivity
     // The only local back handling: when the suggestion overlay covers existing RESULTS,
     // the first back dismisses the overlay instead of leaving the screen (YouTube-style).
     private void handleBack() {
-        if (mSuggestions.getVisibility() == View.VISIBLE && !mVideos.isEmpty()) {
+        if (mSuggestions.getVisibility() == View.VISIBLE && (!mVideos.isEmpty() || !mSearchShorts.isEmpty())) {
             dismissSuggestions();
             return;
         }
@@ -676,8 +756,8 @@ public class MobileSearchActivity extends MobileActivity
         super.onConfigurationChanged(newConfig);
 
         if (mLayoutManager != null) {
-            mLayoutManager.setSpanCount(
-                    com.newtube.mobile.ui.common.MobileGrid.computeSpanCount(newConfig));
+            int base = com.newtube.mobile.ui.common.MobileGrid.computeSpanCount(newConfig);
+            mLayoutManager.setSpanCount(mActiveFilter == FILTER_SHORTS ? Math.max(2, base + 1) : base);
         }
     }
 
@@ -707,8 +787,11 @@ public class MobileSearchActivity extends MobileActivity
 
         runOnUiThread(() -> {
             int incoming = group.getVideos() != null ? group.getVideos().size() : 0;
-            List<Video> shown = ShortsFilter.withoutShorts(group.getVideos()); // NEWTUBE(shorts)
-            int shortsHidden = incoming - (shown != null ? shown.size() : 0);
+            List<Video> incomingShorts = ShortsFilter.onlyShorts(group.getVideos());
+            List<Video> shown = ShortsFilter.withoutShorts(group.getVideos());
+            int droppedCount = mActiveFilter == FILTER_SHORTS
+                    ? Math.max(0, incoming - incomingShorts.size())
+                    : incoming - (shown != null ? shown.size() : 0);
             if (group.getAction() != VideoGroup.ACTION_REMOVE && group.getAction() != VideoGroup.ACTION_SYNC) {
                 if (!mGenerations.accept(group)) {
                     // NEWTUBE(shorts): a page of an earlier query, landing after this one began.
@@ -717,11 +800,13 @@ public class MobileSearchActivity extends MobileActivity
                 }
                 if (group.getAction() == VideoGroup.ACTION_REPLACE) {
                     mResultGroups.clear();
+                    mSearchShorts.clear();
                 }
                 if (!containsSame(mResultGroups, group)) {
                     mResultGroups.add(group);
                 }
-                mTopUp.onPageLanded(shortsHidden);
+                captureSearchShorts(incomingShorts);
+                mTopUp.onPageLanded(droppedCount);
             }
             switch (group.getAction()) {
                 case VideoGroup.ACTION_REPLACE:
@@ -733,6 +818,7 @@ public class MobileSearchActivity extends MobileActivity
                     break;
                 case VideoGroup.ACTION_REMOVE:
                     mVideos.removeAll(group.getVideos());
+                    mSearchShorts.removeAll(group.getVideos());
                     break;
                 case VideoGroup.ACTION_SYNC:
                     syncVideos(group.getVideos());
@@ -750,11 +836,11 @@ public class MobileSearchActivity extends MobileActivity
             }
 
             mLastPaginationTriggerCount = -1; // allow pagination to fire again at the new size
-            mAdapter.submitList(new ArrayList<>(mVideos));
+            List<Video> display = submitDisplayList();
             NetPath.log("search-results sid=" + mSubmitSequence
                     + " action=" + group.getAction() + " incoming=" + incoming
-                    + " shortsHidden=" + shortsHidden + " total=" + mVideos.size());
-            if (!mVideos.isEmpty()) {
+                    + " shorts=" + mSearchShorts.size() + " total=" + display.size());
+            if (!display.isEmpty()) {
                 mSearchMessage.setVisibility(View.GONE);
                 setSkeletonVisible(false);
             }
@@ -762,9 +848,29 @@ public class MobileSearchActivity extends MobileActivity
     }
 
     private void appendNew(List<Video> videos) {
+        if (videos == null) {
+            return;
+        }
         for (Video video : videos) {
             if (!mVideos.contains(video)) {
                 mVideos.add(video);
+            }
+        }
+    }
+
+    private void captureSearchShorts(@NonNull List<Video> shorts) {
+        if (shorts.isEmpty()) {
+            return;
+        }
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Video existing : mSearchShorts) {
+            if (existing != null && existing.videoId != null) {
+                seen.add(existing.videoId);
+            }
+        }
+        for (Video s : shorts) {
+            if (s != null && s.videoId != null && seen.add(s.videoId)) {
+                mSearchShorts.add(s);
             }
         }
     }
@@ -777,6 +883,9 @@ public class MobileSearchActivity extends MobileActivity
      * the API saying the match wasn't clear.
      */
     private static List<Video> hoistChannels(List<Video> videos) {
+        if (videos == null) {
+            return new ArrayList<>();
+        }
         final int topSlice = 10;
 
         List<Video> channels = new ArrayList<>(2);
@@ -827,7 +936,7 @@ public class MobileSearchActivity extends MobileActivity
             return;
         }
         mSkeleton.animate().cancel();
-        if (mVideos.isEmpty()) {
+        if (mAdapter.getItemCount() == 0) {
             mSkeleton.setVisibility(View.GONE);
             return;
         }
@@ -845,6 +954,7 @@ public class MobileSearchActivity extends MobileActivity
     public void clearSearch() {
         runOnUiThread(() -> {
             mVideos.clear();
+            mSearchShorts.clear();
             mLastPaginationTriggerCount = -1;
             mResultGroups.clear();
             mTopUp.clear();
@@ -892,8 +1002,9 @@ public class MobileSearchActivity extends MobileActivity
                 return; // NEWTUBE(shorts): another page is on its way - still loading
             }
             mLoading = show;
+            boolean hasResults = !buildDisplayList().isEmpty();
             if (show || mSkeleton.getVisibility() != View.VISIBLE) {
-                setSkeletonVisible(show && mVideos.isEmpty());
+                setSkeletonVisible(show && !hasResults);
             } else {
                 // NEWTUBE(motion): results handed over right after "done" fade the skeleton out
                 // over themselves; decided once they are in.
@@ -905,16 +1016,11 @@ public class MobileSearchActivity extends MobileActivity
             }
             NetPath.log("search-progress sid=" + mSubmitSequence
                     + " visible=" + (show ? "y" : "n")
-                    + " results=" + mVideos.size());
+                    + " results=" + mVideos.size() + " shorts=" + mSearchShorts.size());
             if (show) {
                 mSearchMessage.setVisibility(View.GONE);
-            } else if (mVideos.isEmpty() && mSubmittedQuery != null
+            } else if (!hasResults && mSubmittedQuery != null
                     && mSuggestions.getVisibility() != View.VISIBLE) {
-                // A failed load and a zero-result search both end exactly here (spinner off,
-                // grid empty); showLoadFailure, when the presenter reported an error, tells
-                // them apart. Without one the device's network decides: offline, or no results.
-                // Retry stays unless the search positively came back empty: a request that failed
-                // into a cause-free error (a 503 surfaces that way) classifies as EMPTY too.
                 boolean failed = mPendingFailure >= 0;
                 mLoadState.show(failed ? mPendingFailure
                         : com.liskovsoft.smartyoutubetv2.common.utils.LoadFailure.classify(this, null),
@@ -927,10 +1033,6 @@ public class MobileSearchActivity extends MobileActivity
     public void startSearch(String searchText) {
         runOnUiThread(() -> {
             if (TextUtils.isEmpty(searchText)) {
-                // Opened fresh (no query): clear the field, focus it, surface the keyboard,
-                // and show the user's search history right away (the focus listener only
-                // fires on focus CHANGES, so ask explicitly too — the load is deduped by
-                // the suggest endpoint being idempotent for the same query).
                 setQueryText("");
                 showKeyboard();
                 loadSearchTags("");
@@ -985,5 +1087,142 @@ public class MobileSearchActivity extends MobileActivity
             mPresenter.onFinish();
         }
         super.finishReally();
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Search Filter Chips & Shorts Display (Flow-inspired)
+    // ---------------------------------------------------------------------------------
+
+    private void setupFilterChips() {
+        if (mChipAll == null) {
+            return;
+        }
+        mChipAll.setOnClickListener(v -> selectFilter(FILTER_ALL));
+        mChipShorts.setOnClickListener(v -> selectFilter(FILTER_SHORTS));
+        mChipVideos.setOnClickListener(v -> selectFilter(FILTER_VIDEOS));
+        mChipChannels.setOnClickListener(v -> selectFilter(FILTER_CHANNELS));
+        mChipPlaylists.setOnClickListener(v -> selectFilter(FILTER_PLAYLISTS));
+        mChipLive.setOnClickListener(v -> selectFilter(FILTER_LIVE));
+        syncFilterChipUi();
+    }
+
+    private void selectFilter(int filter) {
+        if (mActiveFilter == filter) {
+            return;
+        }
+        boolean wasShorts = mActiveFilter == FILTER_SHORTS;
+        mActiveFilter = filter;
+        syncFilterChipUi();
+        if (mLayoutManager != null) {
+            mLayoutManager.setSpanCount(effectiveSpanCount());
+        }
+        if (mAdapter != null) {
+            mAdapter.setShortsGridMode(mActiveFilter == FILTER_SHORTS, false);
+        }
+
+        // Switching to/from the Shorts chip re-queries with #shorts hint when a query is active;
+        // other chips filter the already-loaded results immediately without burning extra requests.
+        if (!TextUtils.isEmpty(mSubmittedQuery) && (wasShorts || mActiveFilter == FILTER_SHORTS)) {
+            mLastSubmitAtMs = 0L; // bypass 750ms submit dedupe for explicit filter chip change
+            submitSearch(mSubmittedQuery, "chip");
+        } else {
+            List<Video> display = submitDisplayList();
+            if (mGrid != null && !display.isEmpty()) {
+                mGrid.scrollToPosition(0);
+            }
+        }
+    }
+
+    private void syncFilterChipUi() {
+        if (mChipAll == null) {
+            return;
+        }
+        boolean showShortsChip = mShortsPrefs == null || mShortsPrefs.effectiveSearchShortsChipEnabled();
+        mChipShorts.setVisibility(showShortsChip ? View.VISIBLE : View.GONE);
+        if (!showShortsChip && mActiveFilter == FILTER_SHORTS) {
+            mActiveFilter = FILTER_ALL;
+        }
+        mChipAll.setSelected(mActiveFilter == FILTER_ALL);
+        mChipShorts.setSelected(mActiveFilter == FILTER_SHORTS);
+        mChipVideos.setSelected(mActiveFilter == FILTER_VIDEOS);
+        mChipChannels.setSelected(mActiveFilter == FILTER_CHANNELS);
+        mChipPlaylists.setSelected(mActiveFilter == FILTER_PLAYLISTS);
+        mChipLive.setSelected(mActiveFilter == FILTER_LIVE);
+    }
+
+    private int effectiveSpanCount() {
+        int base = computeSpanCount();
+        return mActiveFilter == FILTER_SHORTS ? Math.max(2, base + 1) : base;
+    }
+
+    @NonNull
+    private List<Video> submitDisplayList() {
+        if (mLayoutManager != null) {
+            int desired = effectiveSpanCount();
+            if (mLayoutManager.getSpanCount() != desired) {
+                mLayoutManager.setSpanCount(desired);
+            }
+        }
+        if (mAdapter != null) {
+            mAdapter.setShortsGridMode(mActiveFilter == FILTER_SHORTS, false);
+        }
+        List<Video> display = buildDisplayList();
+        if (mAdapter != null) {
+            mAdapter.submitList(display);
+        }
+        return display;
+    }
+
+    @NonNull
+    private List<Video> buildDisplayList() {
+        switch (mActiveFilter) {
+            case FILTER_SHORTS:
+                return new ArrayList<>(mSearchShorts);
+            case FILTER_VIDEOS: {
+                List<Video> out = new ArrayList<>();
+                for (Video v : mVideos) {
+                    if (v != null && v.hasVideo() && !v.isChannel() && !v.hasPlaylist()) {
+                        out.add(v);
+                    }
+                }
+                return out;
+            }
+            case FILTER_CHANNELS: {
+                List<Video> out = new ArrayList<>();
+                for (Video v : mVideos) {
+                    if (v != null && v.isChannel() && !v.isPlaylistAsChannel()) {
+                        out.add(v);
+                    }
+                }
+                return out;
+            }
+            case FILTER_PLAYLISTS: {
+                List<Video> out = new ArrayList<>();
+                for (Video v : mVideos) {
+                    if (v != null && (v.hasPlaylist() || v.isPlaylistAsChannel())) {
+                        out.add(v);
+                    }
+                }
+                return out;
+            }
+            case FILTER_LIVE: {
+                List<Video> out = new ArrayList<>();
+                for (Video v : mVideos) {
+                    if (v != null && v.isLive) {
+                        out.add(v);
+                    }
+                }
+                return out;
+            }
+            case FILTER_ALL:
+            default: {
+                boolean showMixedShorts = mShortsPrefs != null && mShortsPrefs.effectiveSearchMixedShortsEnabled();
+                if (showMixedShorts && !mSearchShorts.isEmpty()) {
+                    return com.newtube.mobile.ui.shorts.ShortsShelfInterleaver.interleaveSearch(
+                            mVideos, mSearchShorts, computeSpanCount(), getString(R.string.mobile_shorts_title));
+                }
+                return new ArrayList<>(mVideos);
+            }
+        }
     }
 }
