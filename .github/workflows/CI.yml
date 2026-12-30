@@ -2,7 +2,7 @@ name: Build NewTube APK
 
 on:
   push:
-    branches: [ "main", "feat/**" ]
+    branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
   workflow_dispatch:
@@ -35,6 +35,14 @@ jobs:
           distribution: temurin
           cache: gradle
 
+      - name: Cache Robolectric Android jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-sdk-${{ hashFiles('SharedModules/constants.gradle', 'smarttubetv/build.gradle') }}
+          restore-keys: |
+            robolectric-sdk-
+
       - name: Install Android SDK platform and NDK
         run: |
           set -euo pipefail
@@ -47,7 +55,16 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run unit tests
-        run: ./gradlew --no-daemon --stacktrace :smarttubetv:testStmobileDebugUnitTest
+        run: |
+          set -euo pipefail
+          cat <<'EOF' > "$RUNNER_TEMP/robolectric-mirror.gradle"
+          allprojects {
+              tasks.withType(Test).configureEach {
+                  systemProperty "robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2"
+              }
+          }
+          EOF
+          ./gradlew --no-daemon --stacktrace --init-script "$RUNNER_TEMP/robolectric-mirror.gradle" :smarttubetv:testStmobileDebugUnitTest
 
       - name: Build Debug APKs
         run: |
