@@ -1,0 +1,426 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/shorts_reel_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black">
+
+    <!-- Full-bleed vertical Media3 video surface (ZOOM fills 9:16 cleanly without letterboxing) -->
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/shorts_player_view"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:resize_mode="zoom"
+        app:shutter_background_color="@android:color/black"
+        app:surface_type="texture_view"
+        app:use_controller="false" />
+
+    <!-- Portrait poster stays visible until ExoPlayer renders the first video frame -->
+    <ImageView
+        android:id="@+id/shorts_poster"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop" />
+
+    <!-- Top & bottom subtle legibility scrims -->
+    <View
+        android:id="@+id/shorts_scrim_top"
+        android:layout_width="match_parent"
+        android:layout_height="120dp"
+        android:layout_gravity="top"
+        android:background="@drawable/bg_shorts_scrim_top" />
+
+    <View
+        android:id="@+id/shorts_scrim_bottom"
+        android:layout_width="match_parent"
+        android:layout_height="280dp"
+        android:layout_gravity="bottom"
+        android:background="@drawable/bg_shorts_scrim_bottom" />
+
+    <!-- Buffering spinner -->
+    <ProgressBar
+        android:id="@+id/shorts_buffering"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:layout_gravity="center"
+        android:indeterminateTint="@color/mobile_player_on_video"
+        android:visibility="gone"
+        tools:visibility="visible" />
+
+    <!-- Centered animated Play / Pause indicator -->
+    <FrameLayout
+        android:id="@+id/shorts_center_badge"
+        android:layout_width="72dp"
+        android:layout_height="72dp"
+        android:layout_gravity="center"
+        android:alpha="0"
+        android:background="@drawable/bg_shorts_pill_dark"
+        android:visibility="gone">
+
+        <ImageView
+            android:id="@+id/shorts_center_badge_icon"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_player_pause"
+            android:tint="@color/mobile_player_on_video" />
+    </FrameLayout>
+
+    <!-- Centered animated double-tap Like burst -->
+    <ImageView
+        android:id="@+id/shorts_like_burst"
+        android:layout_width="88dp"
+        android:layout_height="88dp"
+        android:layout_gravity="center"
+        android:alpha="0"
+        android:contentDescription="@null"
+        android:src="@drawable/ic_watch_thumb_up"
+        android:tint="@color/mobile_player_on_video"
+        android:visibility="gone" />
+
+    <!-- Top-center 2x hold-to-speed pill -->
+    <LinearLayout
+        android:id="@+id/shorts_speed_pill"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="64dp"
+        android:background="@drawable/bg_shorts_badge_pill"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <ImageView
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_player_hold_speed"
+            android:tint="@color/mobile_player_on_video" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="sans-serif-medium"
+            android:text="@string/mobile_shorts_speed_boost"
+            android:textColor="@color/mobile_player_on_video"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <!-- Top-end auto-scroll countdown pill (shown in auto-interval mode) -->
+    <TextView
+        android:id="@+id/shorts_autoscroll_badge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="64dp"
+        android:layout_marginEnd="14dp"
+        android:background="@drawable/bg_shorts_badge_pill"
+        android:fontFamily="sans-serif-medium"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="4dp"
+        android:textColor="@color/mobile_player_on_video"
+        android:textSize="12sp"
+        android:visibility="gone"
+        tools:text="Next in 8s" />
+
+    <!-- Error / retry overlay -->
+    <LinearLayout
+        android:id="@+id/shorts_error_overlay"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_shorts_badge_pill"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:paddingHorizontal="24dp"
+        android:paddingVertical="18dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/shorts_error_text"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:text="@string/mobile_shorts_playback_error"
+            android:textColor="@color/mobile_player_on_video"
+            android:textSize="14sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/shorts_retry_btn"
+            style="@style/Widget.NewTube.Button.Pill"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/mobile_shorts_retry" />
+    </LinearLayout>
+
+    <!-- Overlay chrome container (faded in/out in Immersive UI mode) -->
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:id="@+id/shorts_chrome"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:paddingBottom="8dp">
+
+        <!-- Right-side Action Rail (Flow / YouTube Shorts style) -->
+        <LinearLayout
+            android:id="@+id/shorts_action_rail"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:layout_marginBottom="20dp"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            app:layout_constraintBottom_toTopOf="@id/shorts_seekbar"
+            app:layout_constraintEnd_toEndOf="parent">
+
+            <!-- Like -->
+            <ImageButton
+                android:id="@+id/shorts_btn_like"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_shorts_pill_dark"
+                android:contentDescription="@string/mobile_shorts_like"
+                android:padding="11dp"
+                android:src="@drawable/ic_watch_thumb_up_outline"
+                android:tint="@color/mobile_player_on_video" />
+
+            <TextView
+                android:id="@+id/shorts_label_like"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:layout_marginBottom="14dp"
+                android:fontFamily="sans-serif-medium"
+                android:shadowColor="#B3000000"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:text="@string/mobile_shorts_like"
+                android:textColor="@color/mobile_player_on_video"
+                android:textSize="12sp" />
+
+            <!-- Dislike -->
+            <ImageButton
+                android:id="@+id/shorts_btn_dislike"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_shorts_pill_dark"
+                android:contentDescription="@string/mobile_shorts_dislike"
+                android:padding="11dp"
+                android:src="@drawable/ic_watch_thumb_down_outline"
+                android:tint="@color/mobile_player_on_video" />
+
+            <TextView
+                android:id="@+id/shorts_label_dislike"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:layout_marginBottom="14dp"
+                android:fontFamily="sans-serif-medium"
+                android:shadowColor="#B3000000"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:text="@string/mobile_shorts_dislike"
+                android:textColor="@color/mobile_player_on_video"
+                android:textSize="12sp" />
+
+            <!-- Comments -->
+            <ImageButton
+                android:id="@+id/shorts_btn_comments"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_shorts_pill_dark"
+                android:contentDescription="@string/mobile_shorts_comments"
+                android:padding="11dp"
+                android:src="@drawable/ic_watch_comment"
+                android:tint="@color/mobile_player_on_video" />
+
+            <TextView
+                android:id="@+id/shorts_label_comments"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:layout_marginBottom="14dp"
+                android:fontFamily="sans-serif-medium"
+                android:shadowColor="#B3000000"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:text="@string/mobile_shorts_comments"
+                android:textColor="@color/mobile_player_on_video"
+                android:textSize="12sp" />
+
+            <!-- Share -->
+            <ImageButton
+                android:id="@+id/shorts_btn_share"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_shorts_pill_dark"
+                android:contentDescription="@string/mobile_shorts_share"
+                android:padding="11dp"
+                android:src="@drawable/ic_watch_share"
+                android:tint="@color/mobile_player_on_video" />
+
+            <TextView
+                android:id="@+id/shorts_label_share"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:layout_marginBottom="14dp"
+                android:fontFamily="sans-serif-medium"
+                android:shadowColor="#B3000000"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:text="@string/mobile_shorts_share"
+                android:textColor="@color/mobile_player_on_video"
+                android:textSize="12sp" />
+
+            <!-- More options -->
+            <ImageButton
+                android:id="@+id/shorts_btn_more"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_shorts_pill_dark"
+                android:contentDescription="@string/mobile_shorts_more"
+                android:padding="11dp"
+                android:src="@drawable/ic_mobile_more_vert"
+                android:tint="@color/mobile_player_on_video" />
+
+            <!-- Spinning channel / sound disc -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/shorts_disc_container"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:layout_marginTop="16dp"
+                app:cardBackgroundColor="#33FFFFFF"
+                app:cardCornerRadius="19dp"
+                app:cardElevation="0dp"
+                app:strokeColor="#80FFFFFF"
+                app:strokeWidth="1.5dp">
+
+                <ImageView
+                    android:id="@+id/shorts_disc_avatar"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="centerCrop"
+                    android:src="@drawable/ic_watch_channel_placeholder" />
+            </com.google.android.material.card.MaterialCardView>
+
+        </LinearLayout>
+
+        <!-- Bottom-left Metadata Overlay (channel avatar + name + subscribe, title, views) -->
+        <LinearLayout
+            android:id="@+id/shorts_metadata"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="16dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="20dp"
+            android:orientation="vertical"
+            app:layout_constraintBottom_toTopOf="@id/shorts_seekbar"
+            app:layout_constraintEnd_toStartOf="@id/shorts_action_rail"
+            app:layout_constraintStart_toStartOf="parent">
+
+            <LinearLayout
+                android:id="@+id/shorts_channel_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/shorts_channel_avatar"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:contentDescription="@null"
+                    android:scaleType="centerCrop"
+                    android:src="@drawable/ic_watch_channel_placeholder" />
+
+                <TextView
+                    android:id="@+id/shorts_channel_name"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_marginEnd="8dp"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:fontFamily="sans-serif-medium"
+                    android:maxLines="1"
+                    android:shadowColor="#B3000000"
+                    android:shadowDy="1"
+                    android:shadowRadius="3"
+                    android:textColor="@color/mobile_player_on_video"
+                    android:textSize="15sp"
+                    tools:text="Channel Name" />
+
+                <TextView
+                    android:id="@+id/shorts_btn_subscribe"
+                    android:layout_width="wrap_content"
+                    android:layout_height="32dp"
+                    android:background="@drawable/bg_shorts_subscribe_pill"
+                    android:fontFamily="sans-serif-medium"
+                    android:gravity="center"
+                    android:paddingHorizontal="14dp"
+                    android:text="@string/mobile_shorts_subscribe"
+                    android:textColor="@android:color/black"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/shorts_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif"
+                android:lineSpacingExtra="2sp"
+                android:maxLines="2"
+                android:shadowColor="#B3000000"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:textColor="@color/mobile_player_on_video"
+                android:textSize="14sp"
+                tools:text="Amazing Short video title that spans cleanly across two lines" />
+
+            <TextView
+                android:id="@+id/shorts_meta"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:shadowColor="#B3000000"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:textColor="#D9FFFFFF"
+                android:textSize="12sp"
+                tools:text="1.4M views" />
+
+        </LinearLayout>
+
+        <!-- Edge-aligned thin red SeekBar -->
+        <SeekBar
+            android:id="@+id/shorts_seekbar"
+            android:layout_width="0dp"
+            android:layout_height="24dp"
+            android:max="1000"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:progressBackgroundTint="#4DFFFFFF"
+            android:progressTint="@color/mobile_color_progress"
+            android:splitTrack="false"
+            android:thumbTint="@color/mobile_color_progress"
+            app:layout_constraintBottom_toBottomOf="parent"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent" />
+
+    </androidx.constraintlayout.widget.ConstraintLayout>
+
+</FrameLayout>

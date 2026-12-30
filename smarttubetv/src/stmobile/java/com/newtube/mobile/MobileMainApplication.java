@@ -1011,6 +1011,12 @@ public class MobileMainApplication extends MainApplication {
         // only gives it Home as its parent - addTop() of a screen with no parent mapping clears
         // ViewManager's stack, and Back from Settings then left the app.
         viewManager.register(MobileSettingsActivity.class, MobileSettingsActivity.class, MobileBrowseActivity.class);
+        viewManager.register(com.newtube.mobile.ui.shorts.MobileShortsActivity.class,
+                com.newtube.mobile.ui.shorts.MobileShortsActivity.class, MobileBrowseActivity.class);
+
+        // Sync Shorts visibility prefs into MediaServiceData so InnerTube feeds deliver Shorts
+        // whenever enabled (MediaServiceCore defaults to hiding History & Subscriptions Shorts).
+        com.newtube.mobile.ui.shorts.ShortsPrefs.syncMediaServiceData(this);
 
         viewManager.setRoot(MobileBrowseActivity.class);
     }

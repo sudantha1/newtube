@@ -186,6 +186,42 @@ public final class ShortsFilter {
         return result;
     }
 
+    /** Playable Shorts videos extracted from {@code videos}, in arrival order (drops non-video tiles). */
+    public static List<Video> onlyShorts(List<Video> videos) {
+        List<Video> result = new ArrayList<>();
+        if (videos == null) {
+            return result;
+        }
+        for (Video video : videos) {
+            if (video != null && video.videoId != null && video.isShorts) {
+                result.add(video);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Splits {@code videos} into regular (non-Short) items and playable Shorts items.
+     * Navigation-only Shorts tab tiles (no {@code videoId}) are dropped from both lists.
+     */
+    public static void partition(List<Video> videos, List<Video> regularOut, List<Video> shortsOut) {
+        if (videos == null) {
+            return;
+        }
+        for (Video video : videos) {
+            if (video == null) {
+                continue;
+            }
+            if (video.isShorts) {
+                if (video.videoId != null) {
+                    shortsOut.add(video);
+                }
+            } else if (!isShortsTile(video)) {
+                regularOut.add(video);
+            }
+        }
+    }
+
     /**
      * Whether a channel section is the channel's Shorts section - the one to leave out entirely:
      * named Shorts (YouTube's label, or this app's {@code localizedLabel}) and holding nothing but

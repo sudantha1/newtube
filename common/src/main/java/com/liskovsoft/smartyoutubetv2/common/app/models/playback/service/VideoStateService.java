@@ -96,6 +96,20 @@ public class VideoStateService implements ProfileChangeListener {
         persistState();
     }
 
+    public void clearShorts() {
+        Helpers.removeIf(mStates, state -> state != null && state.video != null && state.video.isShorts);
+        persistNow();
+    }
+
+    public boolean hasShorts() {
+        for (State state : mStates) {
+            if (state != null && state.video != null && state.video.isShorts) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void setHistoryBroken(boolean isBroken) {
         mIsHistoryBroken = isBroken;
     }

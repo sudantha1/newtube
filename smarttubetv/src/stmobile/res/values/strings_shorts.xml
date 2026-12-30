@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Navigation & general Shorts labels -->
+    <string name="mobile_shorts_title">Shorts</string>
+    <string name="mobile_shorts_see_all">See all</string>
+    <string name="mobile_shorts_loading">Loading Shorts…</string>
+    <string name="mobile_shorts_empty">No Shorts available right now</string>
+    <string name="mobile_shorts_error">Couldn\'t load Shorts</string>
+    <string name="mobile_shorts_playback_error">Couldn\'t play this Short</string>
+    <string name="mobile_shorts_retry">Try again</string>
+    <string name="mobile_shorts_search">Search Shorts</string>
+    <string name="mobile_shorts_open_regular_player">Open in regular player</string>
+
+    <!-- Shorts player action rail & metadata -->
+    <string name="mobile_shorts_like">Like</string>
+    <string name="mobile_shorts_dislike">Dislike</string>
+    <string name="mobile_shorts_comments">Comments</string>
+    <string name="mobile_shorts_share">Share</string>
+    <string name="mobile_shorts_more">More</string>
+    <string name="mobile_shorts_subscribe">Subscribe</string>
+    <string name="mobile_shorts_subscribed">Subscribed</string>
+    <string name="mobile_shorts_speed_boost">2x speed</string>
+    <string name="mobile_shorts_auto_scroll_badge">Next in %1$ds</string>
+    <string name="mobile_shorts_sign_in_required">Sign in to use this action</string>
+    <string name="mobile_shorts_no_comments">No comments yet</string>
+    <string name="mobile_shorts_comments_error">Couldn\'t load comments</string>
+    <string name="mobile_shorts_description">Description</string>
+    <string name="mobile_shorts_no_description">No description</string>
+    <string name="mobile_shorts_open_channel">Go to channel</string>
+    <string name="mobile_shorts_copy_link">Copy link</string>
+    <string name="mobile_shorts_link_copied">Link copied</string>
+    <string name="mobile_shorts_remove_history">Remove from history</string>
+    <string name="mobile_shorts_watched_badge">Watched</string>
+
+    <!-- Filter chips (History & Search) -->
+    <string name="mobile_filter_all">All</string>
+    <string name="mobile_filter_shorts">Shorts</string>
+    <string name="mobile_filter_videos">Videos</string>
+    <string name="mobile_filter_channels">Channels</string>
+    <string name="mobile_filter_playlists">Playlists</string>
+    <string name="mobile_filter_live">Live</string>
+    <string name="mobile_history_shorts_empty">No watched Shorts in history yet</string>
+    <string name="mobile_search_shorts_empty">No Shorts found for this search</string>
+
+    <!-- Shorts Settings page -->
+    <string name="mobile_settings_shorts">Shorts</string>
+    <string name="mobile_settings_shorts_summary_on">On · %1$s</string>
+    <string name="mobile_settings_shorts_summary_off">Off</string>
+    <string name="mobile_settings_shorts_enable">Enable Shorts</string>
+    <string name="mobile_settings_shorts_enable_summary">Show Shorts across the app and enable the vertical Shorts player</string>
+    <string name="mobile_settings_shorts_group_surfaces">Where Shorts appear</string>
+    <string name="mobile_settings_shorts_tab">Shorts tab</string>
+    <string name="mobile_settings_shorts_tab_summary">Show the dedicated Shorts tab in the bottom bar</string>
+    <string name="mobile_settings_shorts_home">Shorts on Home</string>
+    <string name="mobile_settings_shorts_home_summary">Show Shorts shelves between videos on the Home feed</string>
+    <string name="mobile_settings_shorts_history">Shorts in History</string>
+    <string name="mobile_settings_shorts_history_summary">Show watched Shorts and the Shorts filter in History</string>
+    <string name="mobile_settings_shorts_search">Shorts in Search</string>
+    <string name="mobile_settings_shorts_search_summary">Show Shorts shelves and the Shorts filter in search results</string>
+    <string name="mobile_settings_shorts_search_when_hidden">Keep Shorts filter in Search</string>
+    <string name="mobile_settings_shorts_search_when_hidden_summary">Keep the Shorts chip in Search even when Shorts are turned off</string>
+    <string name="mobile_settings_shorts_subs">Shorts in Subscriptions</string>
+    <string name="mobile_settings_shorts_subs_summary">Allow Shorts in your Subscriptions feed</string>
+    <string name="mobile_settings_shorts_channels">Shorts on channel pages</string>
+    <string name="mobile_settings_shorts_channels_summary">Allow Shorts tabs and shelves when browsing channels</string>
+    <string name="mobile_settings_shorts_group_player">Shorts player</string>
+    <string name="mobile_settings_shorts_vertical_player">Use vertical Shorts player</string>
+    <string name="mobile_settings_shorts_vertical_player_summary">Turn off to open Shorts in the regular video player instead</string>
+    <string name="mobile_settings_shorts_playback_mode">When a Short ends</string>
+    <string name="mobile_settings_shorts_mode_loop">Loop</string>
+    <string name="mobile_settings_shorts_mode_auto_next">Auto-scroll to next</string>
+    <string name="mobile_settings_shorts_mode_auto_interval">Auto-scroll after timer</string>
+    <string name="mobile_settings_shorts_auto_interval">Auto-scroll timer</string>
+    <string name="mobile_settings_shorts_interval_seconds">%1$d seconds</string>
+    <string name="mobile_settings_shorts_speed">Playback speed</string>
+    <string name="mobile_settings_shorts_continue_feed">Continue into Shorts feed</string>
+    <string name="mobile_settings_shorts_continue_feed_summary">Keep swiping into the Shorts feed after a shelf ends</string>
+    <string name="mobile_settings_shorts_ui_mode">Player overlay style</string>
+    <string name="mobile_settings_shorts_ui_default">Default</string>
+    <string name="mobile_settings_shorts_ui_minimal">Minimal (icons only)</string>
+    <string name="mobile_settings_shorts_ui_immersive">Immersive (tap for controls)</string>
+    <string name="mobile_settings_shorts_background_play">Background audio for Shorts</string>
+    <string name="mobile_settings_shorts_background_play_summary">Keep Shorts audio playing when leaving the app</string>
+    <string name="mobile_settings_shorts_hide_watched">Hide watched Shorts</string>
+    <string name="mobile_settings_shorts_hide_watched_summary">Skip Shorts you already finished on Home and in the Shorts feed</string>
+    <string name="mobile_settings_shorts_group_history">Shorts history</string>
+    <string name="mobile_settings_shorts_clear_history">Clear Shorts history</string>
+    <string name="mobile_settings_shorts_clear_history_summary">Remove locally saved Shorts from your watch history</string>
+    <string name="mobile_settings_shorts_clear_history_confirm">Remove all locally saved Shorts from your watch history?</string>
+    <string name="mobile_settings_shorts_history_cleared">Shorts history cleared</string>
+    <string name="mobile_settings_search_kw_shorts">shorts reels vertical loop auto scroll swipe feed tiktok</string>
+</resources>
