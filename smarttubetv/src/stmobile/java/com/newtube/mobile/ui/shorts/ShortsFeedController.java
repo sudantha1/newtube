@@ -84,6 +84,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
     private static final long HISTORY_TICK_MS = 5_000L;
     private static final long IMMERSIVE_HIDE_MS = 2_600L;
     private static final int PAGINATION_THRESHOLD = 3;
+    private static final long BUFFERING_SPINNER_DELAY_MS = 700L;
 
     public interface Host {
         @NonNull Activity getActivity();
@@ -180,6 +181,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
         mPlayerPool.setCallback(this);
         mPlayerPool.setPlaybackMode(mPrefs.getPlaybackMode());
         mPlayerPool.setBaseSpeed(mPrefs.getPlaybackSpeed());
+        mPlayerPool.setQuality(mPrefs.getQuality());
 
         mPager = root.findViewById(R.id.shorts_pager);
         mLoadingState = root.findViewById(R.id.shorts_loading_state);
@@ -207,13 +209,31 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
                 mContext.startActivity(MobileSettingsActivity.intent(mContext, SettingsPages.SHORTS)));
         root.findViewById(R.id.shorts_empty_retry).setOnClickListener(v -> loadInitialFeed(true));
 
-        mLayoutManager = new LinearLayoutManager(mContext, RecyclerView.VERTICAL, false);
+        mLayoutManager = new LinearLayoutManager(mContext, RecyclerView.VERTICAL, false) {
+            @Override
+            protected void calculateExtraLayoutSpace(@NonNull RecyclerView.State state, @NonNull int[] extra) {
+                // Keep the next page laid out, so its poster and first frame are ready before the swipe.
+                extra[0] = 0;
+                extra[1] = mPager.getHeight();
+            }
+        };
         mPager.setLayoutManager(mLayoutManager);
         mPager.setAdapter(mAdapter);
         mPager.setItemAnimator(null);
         mSnapHelper.attachToRecyclerView(mPager);
 
         mPager.addOnScrollListener(new RecyclerView.OnScrollListener() {
+            @Override
+            public void onScrolled(@NonNull RecyclerView recyclerView, int dx, int dy) {
+                // Start the incoming Short once it is the nearer page, not after the fling settles.
+                if (dy != 0 && mVisible) {
+                    int snapped = findSnappedPosition();
+                    if (snapped != RecyclerView.NO_POSITION && snapped != mCurrentPosition) {
+                        activatePage(snapped);
+                    }
+                }
+            }
+
             @Override
             public void onScrollStateChanged(@NonNull RecyclerView recyclerView, int newState) {
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) {
@@ -274,6 +294,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
         mVisible = true;
         mPlayerPool.setPlaybackMode(mPrefs.getPlaybackMode());
         mPlayerPool.setBaseSpeed(mPrefs.getPlaybackSpeed());
+        mPlayerPool.setQuality(mPrefs.getQuality());
 
         if (mVideos.isEmpty()) {
             loadInitialFeed(false);
@@ -302,6 +323,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
         stopProgressTicker();
         mHandler.removeCallbacks(mHideImmersiveChrome);
         saveCurrentHistory(false);
+        saveSnapshot();
         updateActiveDiscSpin(false);
         if (!allowBackgroundAudio || !mPrefs.isBackgroundPlayEnabled()) {
             mPlayerPool.pauseAll();
@@ -335,6 +357,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
         mHandler.post(() -> {
             mPlayerPool.setPlaybackMode(mPrefs.getPlaybackMode());
             mPlayerPool.setBaseSpeed(mPrefs.getPlaybackSpeed());
+            mPlayerPool.setQuality(mPrefs.getQuality());
             ReelHolder holder = findHolder(mCurrentPosition);
             if (holder != null) {
                 holder.applyUiMode(mPrefs.getUiMode(), mImmersiveChromeVisible);
@@ -353,13 +376,16 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
         }
         RxHelper.disposeActions(mFeedDisposable);
         mLoadingFeed = true;
+        // Open straight into a video: last visit's unseen Shorts play while fresh ones load.
+        if (!force && mVideos.isEmpty()) {
+            showSnapshot();
+        }
         if (mVideos.isEmpty()) {
             mLoadingState.setVisibility(View.VISIBLE);
             mEmptyState.setVisibility(View.GONE);
         }
 
-        ContentService contentService = YouTubeServiceManager.instance().getContentService();
-        mFeedDisposable = RxHelper.execute(contentService.getShortsObserve(),
+        mFeedDisposable = RxHelper.execute(ShortsStartup.feed(),
                 group -> {
                     mLoadingFeed = false;
                     mFeedLoadedOnce = true;
@@ -387,6 +413,34 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
                         showEmpty(R.string.mobile_shorts_error);
                     }
                 });
+    }
+
+    private void showSnapshot() {
+        for (Video video : ShortsStartup.snapshot(mContext)) {
+            if (!(mPrefs.isHideWatchedShortsEnabled() && ShortsWatchTracker.isWatched(mContext, video))
+                    && mSeenIds.add(video.videoId)) {
+                mVideos.add(video);
+            }
+        }
+        if (mVideos.isEmpty()) {
+            return;
+        }
+        mAdapter.notifyDataSetChanged();
+        mLoadingState.setVisibility(View.GONE);
+        mEmptyState.setVisibility(View.GONE);
+        mPager.post(() -> {
+            if (mVisible && mCurrentPosition < 0 && !mVideos.isEmpty()) {
+                activatePage(0);
+            }
+        });
+    }
+
+    /** Remembers the Shorts not reached yet, for the next time the app opens. */
+    private void saveSnapshot() {
+        // Only the Shorts tab: a shelf or search queue is not the feed.
+        if (!mHost.showBackButton() && mCurrentPosition >= 0 && mCurrentPosition + 1 < mVideos.size()) {
+            ShortsStartup.saveSnapshot(mContext, mVideos.subList(mCurrentPosition + 1, mVideos.size()));
+        }
     }
 
     private void loadMoreShorts() {
@@ -443,7 +497,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
             mAdapter.notifyItemRangeInserted(start, mVideos.size() - start);
             // If we just appended below the current Short, warm up the next neighbor immediately.
             if (mVisible && mCurrentPosition >= 0 && mCurrentPosition + 1 == start) {
-                mPlayerPool.activate(mCurrentPosition, mVideos, mPlayerPool.isActivePlaying());
+                mPlayerPool.preload(mCurrentPosition, mVideos);
             }
         }
     }
@@ -840,7 +894,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
         String key = state != null ? state.commentsKey : null;
         String count = state != null ? state.commentsCount : null;
         mSheetOpen = true;
-        ShortsCommentsSheet.show(mContext, key, count, () -> {
+        ShortsCommentsSheet.show(mContext, video.videoId, key, count, () -> {
             mSheetOpen = false;
             if (mDeferredAutoAdvance) {
                 mDeferredAutoAdvance = false;
@@ -902,7 +956,8 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
                 mContext.getString(R.string.mobile_shorts_open_channel),
                 mContext.getString(R.string.mobile_shorts_open_regular_player),
                 mContext.getString(R.string.mobile_shorts_copy_link),
-                mContext.getString(R.string.mobile_settings_shorts)
+                mContext.getString(R.string.mobile_settings_shorts),
+                mContext.getString(R.string.mobile_shorts_quality) + ": " + qualityLabel(mPrefs.getQuality())
         };
 
         new MaterialAlertDialogBuilder(mContext, R.style.MobileAlertDialog)
@@ -939,6 +994,9 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
                         case 7:
                             mContext.startActivity(MobileSettingsActivity.intent(mContext, SettingsPages.SHORTS));
                             break;
+                        case 8:
+                            showQualityPicker();
+                            break;
                         default:
                             break;
                     }
@@ -959,6 +1017,32 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
                 .setTitle(R.string.mobile_settings_shorts_playback_mode)
                 .setSingleChoiceItems(labels, mPrefs.getPlaybackMode(), (dialog, which) -> {
                     mPrefs.setPlaybackMode(which);
+                    dialog.dismiss();
+                })
+                .setOnDismissListener(d -> onDialogClosed())
+                .show();
+    }
+
+    private String qualityLabel(int quality) {
+        return quality == ShortsPrefs.QUALITY_AUTO
+                ? mContext.getString(R.string.mobile_shorts_quality_auto) : quality + "p";
+    }
+
+    private void showQualityPicker() {
+        final int[] values = new int[] {ShortsPrefs.QUALITY_AUTO, 1080, 720, 480, 360, 240};
+        String[] labels = new String[values.length];
+        int selected = 0;
+        for (int i = 0; i < values.length; i++) {
+            labels[i] = qualityLabel(values[i]);
+            if (values[i] == mPrefs.getQuality()) {
+                selected = i;
+            }
+        }
+        mSheetOpen = true;
+        new MaterialAlertDialogBuilder(mContext, R.style.MobileAlertDialog)
+                .setTitle(R.string.mobile_shorts_quality)
+                .setSingleChoiceItems(labels, selected, (dialog, which) -> {
+                    mPrefs.setQuality(values[which]);
                     dialog.dismiss();
                 })
                 .setOnDismissListener(d -> onDialogClosed())
@@ -1107,6 +1191,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
         @Nullable private Video mBoundVideo;
         private int mBoundPosition = -1;
         @Nullable private ObjectAnimator mDiscAnimator;
+        private final Runnable mShowBuffering;
 
         @SuppressLint("ClickableViewAccessibility")
         ReelHolder(@NonNull View itemView) {
@@ -1114,6 +1199,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
             mPlayerView = itemView.findViewById(R.id.shorts_player_view);
             mPoster = itemView.findViewById(R.id.shorts_poster);
             mBuffering = itemView.findViewById(R.id.shorts_buffering);
+            mShowBuffering = () -> mBuffering.setVisibility(View.VISIBLE);
             mCenterBadge = itemView.findViewById(R.id.shorts_center_badge);
             mCenterBadgeIcon = itemView.findViewById(R.id.shorts_center_badge_icon);
             mLikeBurst = itemView.findViewById(R.id.shorts_like_burst);
@@ -1373,7 +1459,13 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
         }
 
         void setBuffering(boolean buffering) {
-            mBuffering.setVisibility(buffering ? View.VISIBLE : View.GONE);
+            // Short stalls pass unnoticed; only a real wait shows the spinner.
+            mHandler.removeCallbacks(mShowBuffering);
+            if (buffering) {
+                mHandler.postDelayed(mShowBuffering, BUFFERING_SPINNER_DELAY_MS);
+            } else {
+                mBuffering.setVisibility(View.GONE);
+            }
         }
 
         void setErrorVisible(boolean visible, @Nullable String reason) {
@@ -1443,6 +1535,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
         }
 
         void unbind() {
+            setBuffering(false);
             setDiscSpinning(false);
             if (mDiscAnimator != null) {
                 mDiscAnimator.cancel();

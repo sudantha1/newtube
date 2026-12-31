@@ -7,6 +7,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -48,8 +49,6 @@ public final class ShortsPlayerBridge {
         DefaultTrackSelector trackSelector = new DefaultTrackSelector(
                 mContext, new AdaptiveTrackSelection.Factory());
         trackSelector.setParameters(trackSelector.buildUponParameters()
-                .setMaxVideoSize(SHORTS_MAX_DIMENSION_PX, SHORTS_MAX_DIMENSION_PX)
-                .setForceHighestSupportedBitrate(false)
                 .setExceedVideoConstraintsIfNecessary(true));
 
         LoadControl loadControl = new DefaultLoadControl.Builder()
@@ -75,9 +74,26 @@ public final class ShortsPlayerBridge {
                 .setLoadControl(loadControl)
                 .setBandwidthMeter(mSourceFactory.getBandwidthMeter())
                 .build();
+        applyQuality(player, 0);
         player.setAudioAttributes(audioAttributes, handleAudioFocus);
         player.setHandleAudioBecomingNoisy(true);
         return player;
+    }
+
+    /**
+     * Applies the Shorts quality choice: 0 adapts to the network, otherwise the best rung up to
+     * that short side. H.264 is preferred: it is hardware decoded everywhere and never HDR (some
+     * phones claim VP9.2 HDR support and then fail in the decoder).
+     */
+    public void applyQuality(@NonNull ExoPlayer player, int quality) {
+        // Shorts are usually 9:16, so cap the long side; this also fits square and wide clips.
+        int longSide = quality > 0 ? quality * 16 / 9 + 1 : SHORTS_MAX_DIMENSION_PX;
+        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
+                .clearViewportSizeConstraints()
+                .setMaxVideoSize(longSide, longSide)
+                .setForceHighestSupportedBitrate(quality > 0)
+                .build());
     }
 
     /**

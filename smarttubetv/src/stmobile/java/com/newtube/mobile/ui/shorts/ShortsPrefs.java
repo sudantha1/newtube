@@ -42,6 +42,10 @@ public final class ShortsPrefs {
     private static final String KEY_UI_MODE = "ui_mode";
     private static final String KEY_BACKGROUND_PLAY = "background_play";
     private static final String KEY_HIDE_WATCHED = "hide_watched";
+    private static final String KEY_QUALITY = "quality";
+
+    /** Let the player follow the network speed. */
+    public static final int QUALITY_AUTO = 0;
 
     /** Repeat the current Short endlessly (default, YouTube / Flow style). */
     public static final int MODE_LOOP = 0;
@@ -276,6 +280,16 @@ public final class ShortsPrefs {
     public void setPlaybackSpeed(float speed) {
         float clamped = Math.max(0.25f, Math.min(2.5f, speed));
         mPrefs.edit().putFloat(KEY_PLAYBACK_SPEED, clamped).apply();
+        notifyChanged();
+    }
+
+    /** {@link #QUALITY_AUTO}, or the wanted short side in pixels (1080, 720, ...). */
+    public int getQuality() {
+        return mPrefs.getInt(KEY_QUALITY, QUALITY_AUTO);
+    }
+
+    public void setQuality(int quality) {
+        mPrefs.edit().putInt(KEY_QUALITY, Math.max(QUALITY_AUTO, quality)).apply();
         notifyChanged();
     }
 

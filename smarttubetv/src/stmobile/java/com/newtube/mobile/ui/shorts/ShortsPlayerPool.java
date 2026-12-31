@@ -20,7 +20,8 @@ import androidx.media3.ui.PlayerView;
 
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItemFormatInfo;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
-import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
+import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
+import com.liskovsoft.youtubeapi.videoinfo.V2.VideoInfoService;
 import com.newtube.mobile.player.ShortsPlayerBridge;
 import com.newtube.mobile.ui.playback.MiniPlayerBridge;
 
@@ -53,6 +54,7 @@ public final class ShortsPlayerPool {
     private static final int LOW_RAM_POOL_SIZE = 2;
     private static final int FORMAT_CACHE_SIZE = 24;
     private static final long FORMAT_CACHE_TTL_MS = 20 * 60_000L;
+    private static final int MAX_AUTO_RETRIES = 2;
 
     public interface SlotCallback {
         void onFirstFrameRendered(int index, @NonNull String videoId);
@@ -83,7 +85,9 @@ public final class ShortsPlayerPool {
         boolean prepared;
         boolean firstFrameRendered;
         boolean isError;
-        int generation;
+        boolean resolving;
+        int retries;
+        volatile int generation;
         @Nullable PlayerView attachedView;
         @Nullable MediaItemFormatInfo formatInfo;
 
@@ -138,11 +142,23 @@ public final class ShortsPlayerPool {
                 if (ownerVideoId == null) {
                     return;
                 }
-                isError = true;
                 // Evict cached URLs in case googlevideo returned 403 / expired link.
                 evictCachedFormat(ownerVideoId);
+                if (retries < MAX_AUTO_RETRIES && ownerVideo != null) {
+                    retries++;
+                    if (error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS) {
+                        refreshPlaybackRoute(ownerVideoId);
+                    }
+                    prepared = false;
+                    player.stop();
+                    player.clearMediaItems();
+                    resolve(Slot.this, ownerIndex, ownerVideoId);
+                    return;
+                }
+                isError = true;
                 if (mCallback != null) {
-                    mCallback.onShortError(ownerIndex, ownerVideoId, error.getMessage());
+                    // The raw codec / network text means nothing to the viewer.
+                    mCallback.onShortError(ownerIndex, ownerVideoId, null);
                 }
             }
         };
@@ -155,6 +171,7 @@ public final class ShortsPlayerPool {
         ExoPlayer ensurePlayer(boolean handleAudioFocus) {
             if (player == null) {
                 player = mBridge.createShortsPlayer(handleAudioFocus);
+                mBridge.applyQuality(player, mQuality);
                 player.addListener(listener);
             }
             return player;
@@ -168,6 +185,8 @@ public final class ShortsPlayerPool {
             prepared = false;
             firstFrameRendered = false;
             isError = false;
+            resolving = false;
+            retries = 0;
             formatInfo = null;
             if (attachedView != null) {
                 attachedView.setPlayer(null);
@@ -198,14 +217,20 @@ public final class ShortsPlayerPool {
     private final boolean mLowRam;
     private final AtomicInteger mPoolGeneration = new AtomicInteger(0);
 
-    private final Map<String, CachedFormat> mFormatCache = Collections.synchronizedMap(
+    // Shared by every pool and the startup prefetch, so an answer fetched once is reused.
+    private static final Map<String, CachedFormat> sFormatCache = Collections.synchronizedMap(
             new LinkedHashMap<String, CachedFormat>(FORMAT_CACHE_SIZE + 1, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, CachedFormat> eldest) {
                     return size() > FORMAT_CACHE_SIZE;
                 }
             });
-    private final Map<String, Object> mInFlightLocks = Collections.synchronizedMap(new HashMap<>());
+    private static final Map<String, Object> sInFlightLocks = Collections.synchronizedMap(new HashMap<>());
+
+    /** The bound page views, by page: a slot only takes the view of the page it owns. */
+    private final Map<Integer, PlayerView> mViews = new HashMap<>();
+    private boolean mAutoPlay;
+    private int mQuality = ShortsPrefs.QUALITY_AUTO;
 
     @Nullable private SlotCallback mCallback;
     private int mActiveIndex = -1;
@@ -224,7 +249,7 @@ public final class ShortsPlayerPool {
         for (int i = 0; i < poolSize; i++) {
             mSlots[i] = new Slot(i);
         }
-        mResolveExecutor = Executors.newFixedThreadPool(2, r -> {
+        mResolveExecutor = Executors.newFixedThreadPool(4, r -> {
             Thread t = new Thread(r, "ShortsMediaResolve");
             t.setDaemon(true);
             return t;
@@ -242,6 +267,18 @@ public final class ShortsPlayerPool {
         for (Slot slot : mSlots) {
             if (slot.player != null) {
                 slot.player.setRepeatMode(repeatMode);
+            }
+        }
+    }
+
+    public void setQuality(int quality) {
+        if (quality == mQuality) {
+            return;
+        }
+        mQuality = quality;
+        for (Slot slot : mSlots) {
+            if (slot.player != null) {
+                mBridge.applyQuality(slot.player, quality);
             }
         }
     }
@@ -296,6 +333,7 @@ public final class ShortsPlayerPool {
         mActiveIndex = index;
         mActiveVideoId = activeVideo.videoId;
         mBoostSpeed = -1f;
+        mAutoPlay = autoPlay;
 
         Slot activeSlot = slotFor(index);
 
@@ -314,6 +352,15 @@ public final class ShortsPlayerPool {
         }
 
         prepareSlot(activeSlot, index, activeVideo, true, autoPlay);
+        preload(index, videos);
+    }
+
+    /** Warms the neighbours of {@code index} without touching the active Short. */
+    public void preload(int index, @NonNull List<Video> videos) {
+        if (mReleased || index < 0 || index >= videos.size()) {
+            return;
+        }
+        Slot activeSlot = slotFor(index);
 
         // Preload immediate neighbors so the next swipe renders on frame 1.
         if (index + 1 < videos.size()) {
@@ -332,6 +379,14 @@ public final class ShortsPlayerPool {
                 if (prevSlot != activeSlot && prevSlot != slotFor(index + 1)) {
                     prepareSlot(prevSlot, index - 1, prev, false, false);
                 }
+            }
+        }
+        // One further ahead only needs its answer (no player), so a fast swipe doesn't wait.
+        if (index + 2 < videos.size()) {
+            Video later = videos.get(index + 2);
+            if (later != null && !TextUtils.isEmpty(later.videoId)) {
+                String videoId = later.videoId;
+                mResolveExecutor.execute(() -> resolveFormatInfo(videoId));
             }
         }
     }
@@ -397,23 +452,43 @@ public final class ShortsPlayerPool {
 
         if (!alreadyOwned) {
             slot.generation++;
+            if (slot.attachedView != null) {
+                slot.attachedView.setPlayer(null);
+                slot.attachedView = null;
+            }
             slot.ownerIndex = index;
             slot.ownerVideoId = videoId;
             slot.ownerVideo = video;
             slot.prepared = false;
             slot.firstFrameRendered = false;
             slot.isError = false;
+            slot.resolving = false;
+            slot.retries = 0;
             slot.formatInfo = null;
             player.setPlayWhenReady(false);
             player.stop();
             player.clearMediaItems();
+            PlayerView view = mViews.get(index);
+            if (view != null) {
+                slot.attachedView = view;
+                view.setPlayer(player);
+            }
         }
 
+        // A preload already on its way will start playing when it lands, if it is active by then.
+        if (!slot.resolving) {
+            resolve(slot, index, videoId);
+        }
+    }
+
+    private void resolve(@NonNull Slot slot, int index, @NonNull String videoId) {
+        slot.resolving = true;
         final int ticket = slot.generation;
         final int poolGen = mPoolGeneration.get();
 
         mResolveExecutor.execute(() -> {
-            if (mReleased || poolGen != mPoolGeneration.get()) {
+            // Skip work for a page that was swiped past while this waited.
+            if (mReleased || poolGen != mPoolGeneration.get() || slot.generation != ticket) {
                 return;
             }
             MediaItemFormatInfo formatInfo = resolveFormatInfo(videoId);
@@ -424,6 +499,7 @@ public final class ShortsPlayerPool {
                         || !videoId.equals(slot.ownerVideoId)) {
                     return;
                 }
+                slot.resolving = false;
                 if (formatInfo == null || source == null) {
                     slot.isError = true;
                     if (mCallback != null) {
@@ -455,7 +531,7 @@ public final class ShortsPlayerPool {
                             true);
                     float eff = mBoostSpeed > 0f ? mBoostSpeed : mBaseSpeed;
                     p.setPlaybackParameters(new PlaybackParameters(eff));
-                    p.setPlayWhenReady(autoPlay);
+                    p.setPlayWhenReady(mAutoPlay);
                 } else {
                     p.setVolume(0f);
                     p.setPlayWhenReady(false);
@@ -464,64 +540,84 @@ public final class ShortsPlayerPool {
         });
     }
 
+    /** Fetches a Short's answer ahead of time (startup prefetch). Call off the main thread. */
+    static void warm(@NonNull String videoId) {
+        resolveFormatInfo(videoId);
+    }
+
+    private static void refreshPlaybackRoute(@NonNull String videoId) {
+        try {
+            VideoInfoService service = VideoInfoService.instance();
+            service.anchorRouteToVideo(videoId);
+            service.markCurrentPlaybackRouteForbidden();
+            YouTubeServiceManager.instance().applyNoPlaybackFix();
+        } catch (Throwable ignored) {
+            // Best effort: the retry still asks for fresh links.
+        }
+    }
+
     @Nullable
-    private MediaItemFormatInfo resolveFormatInfo(@NonNull String videoId) {
-        CachedFormat cached = mFormatCache.get(videoId);
+    private static MediaItemFormatInfo resolveFormatInfo(@NonNull String videoId) {
+        CachedFormat cached = sFormatCache.get(videoId);
         if (cached != null && SystemClock.elapsedRealtime() - cached.fetchedAtMs < FORMAT_CACHE_TTL_MS) {
             return cached.info;
         }
         Object lock;
-        synchronized (mInFlightLocks) {
-            lock = mInFlightLocks.get(videoId);
+        synchronized (sInFlightLocks) {
+            lock = sInFlightLocks.get(videoId);
             if (lock == null) {
                 lock = new Object();
-                mInFlightLocks.put(videoId, lock);
+                sInFlightLocks.put(videoId, lock);
             }
         }
         synchronized (lock) {
-            cached = mFormatCache.get(videoId);
+            cached = sFormatCache.get(videoId);
             if (cached != null && SystemClock.elapsedRealtime() - cached.fetchedAtMs < FORMAT_CACHE_TTL_MS) {
                 return cached.info;
             }
             try {
-                MediaItemFormatInfo info = com.liskovsoft.youtubeapi.service.YouTubeServiceManager
+                MediaItemFormatInfo info = YouTubeServiceManager
                         .instance().getMediaItemService().getFormatInfo(videoId);
                 if (info != null && info.containsMedia() && !info.isUnplayable()) {
-                    mFormatCache.put(videoId, new CachedFormat(info, SystemClock.elapsedRealtime()));
+                    sFormatCache.put(videoId, new CachedFormat(info, SystemClock.elapsedRealtime()));
                 }
                 return info;
             } catch (Throwable e) {
                 return null;
             } finally {
-                mInFlightLocks.remove(videoId);
+                sInFlightLocks.remove(videoId);
             }
         }
     }
 
     private void evictCachedFormat(@NonNull String videoId) {
-        mFormatCache.remove(videoId);
+        sFormatCache.remove(videoId);
     }
 
     public void attachView(int index, @NonNull String videoId, @NonNull PlayerView playerView) {
         if (mReleased || index < 0) {
             return;
         }
+        detachView(playerView);
+        mViews.put(index, playerView);
         Slot slot = slotFor(index);
-        if (slot.attachedView != null && slot.attachedView != playerView) {
-            slot.attachedView.setPlayer(null);
-        }
-        slot.attachedView = playerView;
         if (slot.ownerIndex == index && videoId.equals(slot.ownerVideoId) && slot.player != null) {
+            if (slot.attachedView != null && slot.attachedView != playerView) {
+                slot.attachedView.setPlayer(null);
+            }
+            slot.attachedView = playerView;
             playerView.setPlayer(slot.player);
             if (slot.firstFrameRendered && mCallback != null) {
                 mCallback.onFirstFrameRendered(index, videoId);
             }
         } else {
+            // The slot may be playing another page: leave its view alone.
             playerView.setPlayer(null);
         }
     }
 
     public void detachView(@NonNull PlayerView playerView) {
+        mViews.values().removeIf(view -> view == playerView);
         for (Slot slot : mSlots) {
             if (slot.attachedView == playerView) {
                 slot.attachedView.setPlayer(null);
@@ -562,6 +658,7 @@ public final class ShortsPlayerPool {
             return true;
         }
         boolean next = !active.getPlayWhenReady();
+        mAutoPlay = next;
         active.setPlayWhenReady(next);
         return next;
     }
@@ -593,6 +690,7 @@ public final class ShortsPlayerPool {
     }
 
     public void pauseAll() {
+        mAutoPlay = false;
         for (Slot slot : mSlots) {
             if (slot.player != null) {
                 slot.player.setPlayWhenReady(false);
@@ -601,6 +699,7 @@ public final class ShortsPlayerPool {
     }
 
     public void resumeActive() {
+        mAutoPlay = true;
         ExoPlayer active = getActivePlayer();
         if (active != null) {
             active.setPlayWhenReady(true);

@@ -285,6 +285,9 @@ public class MobileBrowseActivity extends MobileActivity
 
         mShortsPrefs = com.newtube.mobile.ui.shorts.ShortsPrefs.instance(this);
         com.newtube.mobile.ui.shorts.ShortsPrefs.syncMediaServiceData(this);
+        if (savedInstanceState == null && mShortsPrefs.effectiveShortsTabEnabled()) {
+            com.newtube.mobile.ui.shorts.ShortsStartup.prefetch(this);
+        }
         mShortsPrefs.addListener(mShortsPrefsListener);
 
         registerBackHandler(this::handleBack);

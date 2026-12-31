@@ -89,4 +89,6 @@
     <string name="mobile_settings_shorts_clear_history_confirm">Remove all locally saved Shorts from your watch history?</string>
     <string name="mobile_settings_shorts_history_cleared">Shorts history cleared</string>
     <string name="mobile_settings_search_kw_shorts">shorts reels vertical loop auto scroll swipe feed tiktok</string>
+    <string name="mobile_shorts_quality">Quality</string>
+    <string name="mobile_shorts_quality_auto">Auto</string>
 </resources>

@@ -35,7 +35,7 @@ final class ShortsCommentsSheet {
     private ShortsCommentsSheet() {
     }
 
-    static void show(@NonNull Context context, @Nullable String commentsKey,
+    static void show(@NonNull Context context, @NonNull String videoId, @Nullable String commentsKey,
                      @Nullable String commentsCount, @Nullable Runnable onDismiss) {
         BottomSheetDialog dialog = new BottomSheetDialog(context);
         View root = LayoutInflater.from(context).inflate(R.layout.sheet_shorts_comments, null, false);
@@ -59,33 +59,74 @@ final class ShortsCommentsSheet {
         final Disposable[] activeRequest = new Disposable[1];
         final String[] nextKey = {commentsKey};
         final boolean[] isLoading = {false};
+        final boolean[] metadataAsked = {false};
+        final int[] emptyPages = {0};
 
         Runnable loadNext = new Runnable() {
             @Override
             public void run() {
-                if (isLoading[0] || TextUtils.isEmpty(nextKey[0])) {
+                if (isLoading[0]) {
+                    return;
+                }
+                if (adapter.getItemCount() == 0) {
+                    loading.setVisibility(View.VISIBLE);
+                    empty.setVisibility(View.GONE);
+                }
+                // Opened before the reel's metadata arrived: ask for the comments key first.
+                if (TextUtils.isEmpty(nextKey[0]) && !metadataAsked[0] && adapter.getItemCount() == 0) {
+                    metadataAsked[0] = true;
+                    isLoading[0] = true;
+                    final Runnable self = this;
+                    activeRequest[0] = RxHelper.execute(
+                            YouTubeServiceManager.instance().getMediaItemService().getMetadataObserve(videoId),
+                            metadata -> {
+                                isLoading[0] = false;
+                                nextKey[0] = metadata != null ? metadata.getCommentsKey() : null;
+                                self.run();
+                            },
+                            error -> {
+                                isLoading[0] = false;
+                                metadataAsked[0] = false;
+                                loading.setVisibility(View.GONE);
+                                empty.setText(R.string.mobile_shorts_comments_error);
+                                empty.setVisibility(View.VISIBLE);
+                            });
+                    return;
+                }
+                if (TextUtils.isEmpty(nextKey[0])) {
                     if (adapter.getItemCount() == 0) {
                         loading.setVisibility(View.GONE);
+                        empty.setText(R.string.mobile_shorts_no_comments);
                         empty.setVisibility(View.VISIBLE);
                     }
                     return;
                 }
                 isLoading[0] = true;
-                if (adapter.getItemCount() == 0) {
-                    loading.setVisibility(View.VISIBLE);
-                    empty.setVisibility(View.GONE);
-                }
                 String keyToLoad = nextKey[0];
                 nextKey[0] = null;
+                final Runnable self = this;
                 CommentsService service = YouTubeServiceManager.instance().getCommentsService();
                 activeRequest[0] = RxHelper.execute(service.getCommentsObserve(keyToLoad),
                         (CommentGroup group) -> {
                             isLoading[0] = false;
-                            loading.setVisibility(View.GONE);
-                            if (group != null && group.getComments() != null && !group.getComments().isEmpty()) {
-                                adapter.append(group.getComments());
-                                nextKey[0] = group.getNextCommentsKey();
+                            int before = adapter.getItemCount();
+                            if (group != null) {
+                                if (group.getComments() != null) {
+                                    adapter.append(group.getComments());
+                                }
+                                String next = group.getNextCommentsKey();
+                                nextKey[0] = keyToLoad.equals(next) ? null : next;
                             }
+                            emptyPages[0] = adapter.getItemCount() == before ? emptyPages[0] + 1 : 0;
+                            // A blank page may still carry a token; a few in a row means the end.
+                            if (emptyPages[0] >= 3) {
+                                nextKey[0] = null;
+                            }
+                            if (adapter.getItemCount() == before && !TextUtils.isEmpty(nextKey[0])) {
+                                self.run();
+                                return;
+                            }
+                            loading.setVisibility(View.GONE);
                             if (adapter.getItemCount() == 0) {
                                 empty.setText(R.string.mobile_shorts_no_comments);
                                 empty.setVisibility(View.VISIBLE);
@@ -93,6 +134,7 @@ final class ShortsCommentsSheet {
                         },
                         error -> {
                             isLoading[0] = false;
+                            nextKey[0] = keyToLoad; // the next scroll asks again
                             loading.setVisibility(View.GONE);
                             if (adapter.getItemCount() == 0) {
                                 empty.setText(R.string.mobile_shorts_comments_error);
@@ -131,7 +173,7 @@ final class ShortsCommentsSheet {
         void append(@NonNull List<CommentItem> more) {
             int start = mItems.size();
             for (CommentItem item : more) {
-                if (item != null && !item.isEmpty() && !TextUtils.isEmpty(item.getMessage())) {
+                if (item != null && !TextUtils.isEmpty(item.getMessage())) {
                     mItems.add(item);
                 }
             }
