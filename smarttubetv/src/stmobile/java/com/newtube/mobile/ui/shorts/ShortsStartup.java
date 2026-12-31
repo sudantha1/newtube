@@ -2,6 +2,8 @@ package com.newtube.mobile.ui.shorts;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
@@ -9,6 +11,7 @@ import androidx.annotation.Nullable;
 
 import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItem;
+import com.liskovsoft.mediaserviceinterfaces.data.MediaItemMetadata;
 import com.liskovsoft.sharedutils.rx.RxHelper;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
@@ -18,7 +21,9 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import io.reactivex.rxjava3.core.Observable;
 
@@ -33,6 +38,16 @@ public final class ShortsStartup {
 
     @Nullable private static Observable<MediaGroup> sPrefetched;
 
+    private static final int METADATA_CACHE_SIZE = 32;
+    // Main thread only.
+    private static final Map<String, Observable<MediaItemMetadata>> sMetadata =
+            new LinkedHashMap<String, Observable<MediaItemMetadata>>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Observable<MediaItemMetadata>> eldest) {
+                    return size() > METADATA_CACHE_SIZE;
+                }
+            };
+
     private ShortsStartup() {
     }
 
@@ -44,6 +59,9 @@ public final class ShortsStartup {
         sPrefetched = feed;
         List<Video> saved = snapshot(context);
         String savedId = saved.isEmpty() ? null : saved.get(0).videoId;
+        for (int i = 0; i < saved.size() && i < 3; i++) {
+            warmMetadata(saved.get(i).videoId);
+        }
         if (savedId != null) {
             new Thread(() -> ShortsPlayerPool.warm(savedId), "ShortsWarm").start();
         }
@@ -52,12 +70,40 @@ public final class ShortsStartup {
             if (savedId == null && items != null && !items.isEmpty()) {
                 String firstId = items.get(0).getVideoId();
                 if (!TextUtils.isEmpty(firstId)) {
+                    warmMetadata(firstId);
                     new Thread(() -> ShortsPlayerPool.warm(firstId), "ShortsWarm").start();
                 }
             }
         }, error -> {
             // The tab asks again by itself.
         });
+    }
+
+    /** One shared request per Short for its counts and channel; a failed one is asked again. */
+    @NonNull
+    static Observable<MediaItemMetadata> metadata(@NonNull String videoId) {
+        Observable<MediaItemMetadata> cached = sMetadata.get(videoId);
+        if (cached == null) {
+            cached = YouTubeServiceManager.instance().getMediaItemService()
+                    .getMetadataObserve(videoId)
+                    .doOnError(error -> forget(videoId))
+                    .cache();
+            sMetadata.put(videoId, cached);
+        }
+        return cached;
+    }
+
+    private static void forget(String videoId) {
+        new Handler(Looper.getMainLooper()).post(() -> sMetadata.remove(videoId));
+    }
+
+    static void clearMetadata() {
+        sMetadata.clear();
+    }
+
+    /** Starts the request so the counts are there before the Short is. */
+    private static void warmMetadata(String videoId) {
+        RxHelper.execute(metadata(videoId), metadata -> { }, error -> { });
     }
 
     /** The startup request (once), or a new one. A failed startup request is asked again. */

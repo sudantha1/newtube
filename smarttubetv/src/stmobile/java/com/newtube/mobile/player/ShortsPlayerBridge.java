@@ -11,12 +11,14 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
-import androidx.media3.exoplayer.LoadControl;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItemFormatInfo;
+
+import java.util.Map;
+import java.util.WeakHashMap;
 
 /**
  * Package-local bridge inside {@code com.newtube.mobile.player} so the Shorts vertical player pool
@@ -34,6 +36,7 @@ public final class ShortsPlayerBridge {
 
     private final Context mContext;
     private final Media3SourceFactory mSourceFactory;
+    private final Map<ExoPlayer, ShortsLoadControl> mLoadControls = new WeakHashMap<>();
 
     public ShortsPlayerBridge(@NonNull Context context) {
         mContext = context.getApplicationContext();
@@ -51,7 +54,7 @@ public final class ShortsPlayerBridge {
         trackSelector.setParameters(trackSelector.buildUponParameters()
                 .setExceedVideoConstraintsIfNecessary(true));
 
-        LoadControl loadControl = new DefaultLoadControl.Builder()
+        ShortsLoadControl loadControl = new ShortsLoadControl(new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                         SHORTS_MIN_BUFFER_MS,
                         SHORTS_MAX_BUFFER_MS,
@@ -59,7 +62,7 @@ public final class ShortsPlayerBridge {
                         SHORTS_REBUFFER_MS)
                 .setBackBuffer(SHORTS_BACK_BUFFER_MS, true)
                 .setPrioritizeTimeOverSizeThresholds(true)
-                .build();
+                .build());
 
         DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(mContext)
                 .setEnableDecoderFallback(true);
@@ -74,10 +77,19 @@ public final class ShortsPlayerBridge {
                 .setLoadControl(loadControl)
                 .setBandwidthMeter(mSourceFactory.getBandwidthMeter())
                 .build();
+        mLoadControls.put(player, loadControl);
         applyQuality(player, 0);
         player.setAudioAttributes(audioAttributes, handleAudioFocus);
         player.setHandleAudioBecomingNoisy(true);
         return player;
+    }
+
+    /** Only the active player buffers ahead; neighbours hold a couple of seconds. */
+    public void setActive(@NonNull ExoPlayer player, boolean active) {
+        ShortsLoadControl loadControl = mLoadControls.get(player);
+        if (loadControl != null) {
+            loadControl.setActive(active);
+        }
     }
 
     /**

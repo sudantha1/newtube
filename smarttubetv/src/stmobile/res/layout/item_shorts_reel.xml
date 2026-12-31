@@ -281,6 +281,31 @@
                 android:textColor="@color/mobile_player_on_video"
                 android:textSize="12sp" />
 
+            <!-- Download -->
+            <ImageButton
+                android:id="@+id/shorts_btn_download"
+                android:layout_width="46dp"
+                android:layout_height="46dp"
+                android:background="@drawable/bg_shorts_pill_dark"
+                android:contentDescription="@string/mobile_shorts_download"
+                android:padding="11dp"
+                android:src="@drawable/ic_watch_download"
+                android:tint="@color/mobile_player_on_video" />
+
+            <TextView
+                android:id="@+id/shorts_label_download"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:layout_marginBottom="14dp"
+                android:fontFamily="sans-serif-medium"
+                android:shadowColor="#B3000000"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                android:text="@string/mobile_shorts_download"
+                android:textColor="@color/mobile_player_on_video"
+                android:textSize="12sp" />
+
             <!-- More options -->
             <ImageButton
                 android:id="@+id/shorts_btn_more"

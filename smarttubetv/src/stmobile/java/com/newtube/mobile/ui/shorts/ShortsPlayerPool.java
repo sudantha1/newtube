@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.ui.PlayerView;
 
+import com.liskovsoft.mediaserviceinterfaces.MediaItemService;
 import com.liskovsoft.mediaserviceinterfaces.data.MediaItemFormatInfo;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
@@ -249,7 +250,7 @@ public final class ShortsPlayerPool {
         for (int i = 0; i < poolSize; i++) {
             mSlots[i] = new Slot(i);
         }
-        mResolveExecutor = Executors.newFixedThreadPool(4, r -> {
+        mResolveExecutor = Executors.newCachedThreadPool(r -> {
             Thread t = new Thread(r, "ShortsMediaResolve");
             t.setDaemon(true);
             return t;
@@ -339,6 +340,9 @@ public final class ShortsPlayerPool {
 
         // Pause and disarm audio focus on all non-active slots.
         for (Slot slot : mSlots) {
+            if (slot.player != null) {
+                mBridge.setActive(slot.player, slot == activeSlot);
+            }
             if (slot != activeSlot && slot.player != null) {
                 slot.player.setPlayWhenReady(false);
                 slot.player.setVolume(0f);
@@ -381,12 +385,12 @@ public final class ShortsPlayerPool {
                 }
             }
         }
-        // One further ahead only needs its answer (no player), so a fast swipe doesn't wait.
-        if (index + 2 < videos.size()) {
-            Video later = videos.get(index + 2);
+        // Further ahead only the answer is needed (no player), so a fast swipe doesn't wait.
+        for (int i = index + 2; i <= index + 3 && i < videos.size(); i++) {
+            Video later = videos.get(i);
             if (later != null && !TextUtils.isEmpty(later.videoId)) {
                 String videoId = later.videoId;
-                mResolveExecutor.execute(() -> resolveFormatInfo(videoId));
+                mResolveExecutor.execute(() -> resolveFormatInfo(videoId, true));
             }
         }
     }
@@ -411,6 +415,7 @@ public final class ShortsPlayerPool {
 
         boolean alreadyOwned = slot.ownerIndex == index && videoId.equals(slot.ownerVideoId) && !slot.isError;
         ExoPlayer player = slot.ensurePlayer(isActive);
+        mBridge.setActive(player, isActive);
         int repeatMode = mPlaybackMode == ShortsPrefs.MODE_LOOP
                 ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF;
         player.setRepeatMode(repeatMode);
@@ -485,13 +490,14 @@ public final class ShortsPlayerPool {
         slot.resolving = true;
         final int ticket = slot.generation;
         final int poolGen = mPoolGeneration.get();
+        final boolean speculative = index != mActiveIndex;
 
         mResolveExecutor.execute(() -> {
             // Skip work for a page that was swiped past while this waited.
             if (mReleased || poolGen != mPoolGeneration.get() || slot.generation != ticket) {
                 return;
             }
-            MediaItemFormatInfo formatInfo = resolveFormatInfo(videoId);
+            MediaItemFormatInfo formatInfo = resolveFormatInfo(videoId, speculative);
             MediaSource source = formatInfo != null ? mBridge.buildSource(formatInfo) : null;
             mMainHandler.post(() -> {
                 if (mReleased || poolGen != mPoolGeneration.get()
@@ -542,7 +548,7 @@ public final class ShortsPlayerPool {
 
     /** Fetches a Short's answer ahead of time (startup prefetch). Call off the main thread. */
     static void warm(@NonNull String videoId) {
-        resolveFormatInfo(videoId);
+        resolveFormatInfo(videoId, true);
     }
 
     private static void refreshPlaybackRoute(@NonNull String videoId) {
@@ -557,7 +563,7 @@ public final class ShortsPlayerPool {
     }
 
     @Nullable
-    private static MediaItemFormatInfo resolveFormatInfo(@NonNull String videoId) {
+    private static MediaItemFormatInfo resolveFormatInfo(@NonNull String videoId, boolean speculative) {
         CachedFormat cached = sFormatCache.get(videoId);
         if (cached != null && SystemClock.elapsedRealtime() - cached.fetchedAtMs < FORMAT_CACHE_TTL_MS) {
             return cached.info;
@@ -576,8 +582,10 @@ public final class ShortsPlayerPool {
                 return cached.info;
             }
             try {
-                MediaItemFormatInfo info = YouTubeServiceManager
-                        .instance().getMediaItemService().getFormatInfo(videoId);
+                MediaItemService service = YouTubeServiceManager.instance().getMediaItemService();
+                // A preload must not move the watched video's routing state.
+                MediaItemFormatInfo info = speculative
+                        ? service.getSpeculativeFormatInfo(videoId) : service.getFormatInfo(videoId);
                 if (info != null && info.containsMedia() && !info.isUnplayable()) {
                     sFormatCache.put(videoId, new CachedFormat(info, SystemClock.elapsedRealtime()));
                 }

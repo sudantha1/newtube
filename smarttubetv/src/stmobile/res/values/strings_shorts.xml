@@ -91,4 +91,5 @@
     <string name="mobile_settings_search_kw_shorts">shorts reels vertical loop auto scroll swipe feed tiktok</string>
     <string name="mobile_shorts_quality">Quality</string>
     <string name="mobile_shorts_quality_auto">Auto</string>
+    <string name="mobile_shorts_download">Download</string>
 </resources>

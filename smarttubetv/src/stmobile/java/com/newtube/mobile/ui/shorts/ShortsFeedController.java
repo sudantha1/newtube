@@ -45,6 +45,7 @@ import com.liskovsoft.sharedutils.rx.RxHelper;
 import com.liskovsoft.smartyoutubetv2.common.app.models.data.Video;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.misc.MediaServiceManager;
+import com.liskovsoft.smartyoutubetv2.common.misc.VideoDownloads;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
 import com.newtube.mobile.ui.common.MobileSnackbar;
@@ -61,6 +62,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import io.reactivex.rxjava3.disposables.CompositeDisposable;
 import io.reactivex.rxjava3.disposables.Disposable;
 
 /**
@@ -84,6 +86,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
     private static final long HISTORY_TICK_MS = 5_000L;
     private static final long IMMERSIVE_HIDE_MS = 2_600L;
     private static final int PAGINATION_THRESHOLD = 3;
+    private static final int METADATA_AHEAD = 3;
     private static final long BUFFERING_SPINNER_DELAY_MS = 700L;
 
     public interface Host {
@@ -131,7 +134,8 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
 
     @Nullable private MediaGroup mLastFeedGroup;
     @Nullable private Disposable mFeedDisposable;
-    @Nullable private Disposable mMetaDisposable;
+    private final CompositeDisposable mMetaDisposables = new CompositeDisposable();
+    private final Set<String> mMetaPending = new HashSet<>();
     @Nullable private Disposable mActionDisposable;
 
     private int mCurrentPosition = -1;
@@ -334,6 +338,10 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
     public void refresh() {
         saveCurrentHistory(false);
         mPlayerPool.clearAll();
+        mMetaDisposables.clear();
+        mMetaPending.clear();
+        mMetaByVideoId.clear();
+        ShortsStartup.clearMetadata();
         mCurrentPosition = -1;
         mVideos.clear();
         mSeenIds.clear();
@@ -348,7 +356,8 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
         mHandler.removeCallbacksAndMessages(null);
         mPrefs.removeListener(this);
         saveCurrentHistory(false);
-        RxHelper.disposeActions(mFeedDisposable, mMetaDisposable, mActionDisposable);
+        RxHelper.disposeActions(mFeedDisposable, mActionDisposable);
+        mMetaDisposables.clear();
         mPlayerPool.release();
     }
 
@@ -539,11 +548,18 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
             holder.bindMetaState(video, mMetaByVideoId.get(video.videoId));
         }
 
-        loadMetadataForReel(video);
+        loadMetadataAround(position);
         startProgressTicker();
 
         if (mVideos.size() - 1 - position <= PAGINATION_THRESHOLD) {
             loadMoreShorts();
+        }
+    }
+
+    /** Counts and channel for this Short and the next few, so they are there before the swipe. */
+    private void loadMetadataAround(int position) {
+        for (int i = position; i <= position + METADATA_AHEAD && i < mVideos.size(); i++) {
+            loadMetadataForReel(mVideos.get(i));
         }
     }
 
@@ -552,52 +568,55 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
             return;
         }
         ReelMetaState existing = mMetaByVideoId.get(video.videoId);
-        if (existing != null && existing.loaded) {
+        if ((existing != null && existing.loaded) || !mMetaPending.add(video.videoId)) {
             return;
         }
-        RxHelper.disposeActions(mMetaDisposable);
-        MediaItemService service = YouTubeServiceManager.instance().getMediaItemService();
-        mMetaDisposable = RxHelper.execute(service.getMetadataObserve(video.videoId),
+        mMetaDisposables.add(RxHelper.execute(ShortsStartup.metadata(video.videoId),
                 metadata -> {
-                    if (metadata == null) {
-                        return;
-                    }
-                    ReelMetaState state = getOrCreateMeta(video.videoId);
-                    state.title = !TextUtils.isEmpty(metadata.getTitle()) ? metadata.getTitle() : state.title;
-                    state.author = !TextUtils.isEmpty(metadata.getAuthor()) ? metadata.getAuthor() : state.author;
-                    state.channelId = !TextUtils.isEmpty(metadata.getChannelId()) ? metadata.getChannelId() : state.channelId;
-                    state.avatarUrl = !TextUtils.isEmpty(metadata.getAuthorImageUrl()) ? metadata.getAuthorImageUrl() : state.avatarUrl;
-                    state.description = metadata.getDescription();
-                    state.viewCount = metadata.getViewCount();
-                    state.likeCount = metadata.getLikeCount();
-                    state.commentsCount = metadata.getCommentsCount();
-                    state.commentsKey = metadata.getCommentsKey();
-                    state.likeStatus = metadata.getLikeStatus();
-                    state.subscribed = metadata.isSubscribed();
-                    state.loaded = true;
-
-                    // Enrich the Video model so watch history & channel navigation have full info.
-                    if (!TextUtils.isEmpty(state.title) && TextUtils.isEmpty(video.title)) {
-                        video.title = state.title;
-                    }
-                    if (!TextUtils.isEmpty(state.author)) {
-                        video.author = state.author;
-                    }
-                    if (!TextUtils.isEmpty(state.channelId)) {
-                        video.channelId = state.channelId;
-                    }
-
-                    if (mCurrentPosition >= 0 && mCurrentPosition < mVideos.size()
-                            && video.videoId.equals(mVideos.get(mCurrentPosition).videoId)) {
-                        ReelHolder holder = findHolder(mCurrentPosition);
-                        if (holder != null) {
-                            holder.bindMetaState(video, state);
-                        }
+                    mMetaPending.remove(video.videoId);
+                    if (metadata != null) {
+                        applyMetadata(video, metadata);
                     }
                 },
                 error -> {
                     // Best-effort metadata; reel still plays with title/channel from formatInfo.
-                });
+                    mMetaPending.remove(video.videoId);
+                }));
+    }
+
+    private void applyMetadata(@NonNull Video video, @NonNull MediaItemMetadata metadata) {
+        ReelMetaState state = getOrCreateMeta(video.videoId);
+        state.title = !TextUtils.isEmpty(metadata.getTitle()) ? metadata.getTitle() : state.title;
+        state.author = !TextUtils.isEmpty(metadata.getAuthor()) ? metadata.getAuthor() : state.author;
+        state.channelId = !TextUtils.isEmpty(metadata.getChannelId()) ? metadata.getChannelId() : state.channelId;
+        state.avatarUrl = !TextUtils.isEmpty(metadata.getAuthorImageUrl()) ? metadata.getAuthorImageUrl() : state.avatarUrl;
+        state.description = metadata.getDescription();
+        state.viewCount = metadata.getViewCount();
+        state.likeCount = metadata.getLikeCount();
+        state.commentsCount = metadata.getCommentsCount();
+        state.commentsKey = metadata.getCommentsKey();
+        state.likeStatus = metadata.getLikeStatus();
+        state.subscribed = metadata.isSubscribed();
+        state.loaded = true;
+
+        // Enrich the Video model so watch history & channel navigation have full info.
+        if (!TextUtils.isEmpty(state.title) && TextUtils.isEmpty(video.title)) {
+            video.title = state.title;
+        }
+        if (!TextUtils.isEmpty(state.author)) {
+            video.author = state.author;
+        }
+        if (!TextUtils.isEmpty(state.channelId)) {
+            video.channelId = state.channelId;
+        }
+
+        // The page may be the one on screen or a neighbour already laid out.
+        for (int i = 0; i < mPager.getChildCount(); i++) {
+            RecyclerView.ViewHolder holder = mPager.getChildViewHolder(mPager.getChildAt(i));
+            if (holder instanceof ReelHolder && ((ReelHolder) holder).isBoundTo(video.videoId)) {
+                ((ReelHolder) holder).bindMetaState(video, state);
+            }
+        }
     }
 
     @NonNull
@@ -1251,6 +1270,11 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
                     onCommentsClicked(mBoundVideo);
                 }
             });
+            itemView.findViewById(R.id.shorts_btn_download).setOnClickListener(v -> {
+                if (mBoundVideo != null) {
+                    VideoDownloads.request(mContext, mBoundVideo);
+                }
+            });
             mBtnShare.setOnClickListener(v -> {
                 if (mBoundVideo != null) {
                     onShareClicked(mBoundVideo);
@@ -1435,6 +1459,7 @@ public final class ShortsFeedController implements ShortsPlayerPool.SlotCallback
             mLabelDislike.setVisibility(labelVis);
             mLabelComments.setVisibility(labelVis);
             mLabelShare.setVisibility(labelVis);
+            itemView.findViewById(R.id.shorts_label_download).setVisibility(labelVis);
 
             if (uiMode == ShortsPrefs.UI_IMMERSIVE) {
                 float targetAlpha = immersiveRevealed ? 1f : 0f;
